@@ -166,6 +166,19 @@ def _process_one(task: tuple, target_txt: Path, grid_nc: Path, weights_nc: Path,
             f"typeOfSecondFixedSurface=106,scaleFactorOfSecondFixedSurface=2,scaledValueOfSecondFixedSurface={bot_cm}",
             str(rem_f), str(out_f),
         ], check=True)
+    elif kind == "fi":
+        subprocess.run([
+            "cdo", "-s", "-f", "grb2",
+            "-divc,9.80665",
+            f"-remap,{target_txt},{weights_nc}",
+            f"-setgrid,{grid_nc}",
+            str(raw_f), str(rem_f),
+        ], check=True, stderr=subprocess.DEVNULL)
+        subprocess.run([
+            "grib_set", "-r", "-s",
+            "packingType=grid_simple,discipline=0,parameterCategory=3,parameterNumber=5",
+            str(rem_f), str(out_f),
+        ], check=True)
     else:
         subprocess.run([
             "cdo", "-s", "-f", "grb2",
@@ -210,7 +223,7 @@ def main() -> None:
         st = f"PT{fhr:03d}H00M.grib2"
         for pv in PVARS:
             for lev in PLEVS:
-                tasks.append((idx, f"{BASE}/p/{pv}/lvt1/100/lv1/{lev}/r/{rtok}/s/{st}", "std", None))
+                tasks.append((idx, f"{BASE}/p/{pv}/lvt1/100/lv1/{lev}/r/{rtok}/s/{st}", "fi" if pv == "FI" else "std", None))
                 idx += 1
         for sv in SFC_VARS:
             tasks.append((idx, f"{BASE}/p/{sv}/r/{rtok}/s/{st}", "std", None))
