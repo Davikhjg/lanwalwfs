@@ -1,0 +1,185 @@
+name: 03 - Run Hindcast & Verify vs GOES GLM (Alagoas)
+
+on:
+  workflow_dispatch:
+    inputs:
+      event_case:
+        description: "Evento histórico pré-configurado (Alagoas 2024-2026)"
+        type: choice
+        required: true
+        default: "20261227_00"
+        options:
+          - "20261227_00"
+          - "20260212_00"
+          - "20250110_00"
+          - "20240222_00"
+          - "20240210_12"
+          - "20240124_00"
+      custom_init_date:
+        description: "Opcional: outra data UTC YYYYMMDD_HH (>= 20210323_00) sobrescrevendo o dropdown"
+        required: false
+        default: ""
+      run_hours:
+        description: "Horas de simulação (6 = teste rápido, 30 = evento completo)"
+        required: true
+        default: "30"
+      mp_physics:
+        description: "Microfísica (6=WSM6, 8=Thompson)"
+        type: choice
+        required: true
+        default: "6"
+        options:
+          - "6"
+          - "8"
+      pbl_physics:
+        description: "Camada Limite (2=MYJ/Eta, 1=YSU/MM5)"
+        type: choice
+        required: true
+        default: "2"
+        options:
+          - "2"
+          - "1"
+      use_noaa_sst:
+        description: "Injetar TSM histórica de 5 km da NOAA CRW (D-1 do evento)?"
+        type: boolean
+        required: true
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  hindcast-verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free disk space on ubuntu-24.04 runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force
+          df -h /
+
+      - name: Install lightweight Python stack (no wrf-python)
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install --no-cache-dir numpy scipy xarray netCDF4 matplotlib requests
+
+      - name: Resolve target hindcast init_date
+        id: cfg
+        run: |
+          if [ -n "${{ inputs.custom_init_date }}" ]; then
+            INIT="${{ inputs.custom_init_date }}"
+          else
+            INIT="${{ inputs.event_case }}"
+          fi
+          echo "init_date=$INIT" >> "$GITHUB_OUTPUT"
+          echo "tag=hindcast-${INIT}-mp${{ inputs.mp_physics }}-pbl${{ inputs.pbl_physics }}" >> "$GITHUB_OUTPUT"
+          echo "Running hindcast for $INIT (MP=${{ inputs.mp_physics }}, PBL=${{ inputs.pbl_physics }})"
+
+      - name: Download pre-baked geo_em files
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p work/gfs work/out
+          gh release download static-geog-v1 -p "geo_em.d0*.nc" -D work
+
+      - name: Download historical pre-event GFS 0.25° from AWS S3
+        run: |
+          python3 scripts/download_gfs_s3.py \
+            --init-date "${{ steps.cfg.outputs.init_date }}" \
+            --run-hours "${{ inputs.run_hours }}" \
+            --out-dir work/gfs >/dev/null
+          ls -lh work/gfs
+
+      - name: Fetch historical NOAA CRW 5km SST (D-1, zero future leakage)
+        if: ${{ inputs.use_noaa_sst }}
+        run: |
+          python3 scripts/fetch_noaa_crw_sst.py \
+            --init-date "${{ steps.cfg.outputs.init_date }}" \
+            --out-file work/SST_CRW \
+            --historical
+          ls -lh work/SST_CRW
+
+      - name: Render namelists and run WPS + real.exe
+        run: |
+          cp config/io_d02.txt work/io_d02.txt
+          python3 scripts/render_namelists.py \
+            --init-date "${{ steps.cfg.outputs.init_date }}" \
+            --run-hours "${{ inputs.run_hours }}" \
+            --mp-physics "${{ inputs.mp_physics }}" \
+            --pbl-physics "${{ inputs.pbl_physics }}" \
+            --use-noaa-sst "${{ inputs.use_noaa_sst }}" \
+            --out-dir work
+          chmod -R a+rwx work
+          docker run --rm \
+            --ulimit stack=-1 \
+            --shm-size=2g \
+            -v "$PWD/work:/work" \
+            ncar/iwrf:20241203 \
+            bash -lc '
+              set -euo pipefail
+              source /opt/intel/oneapi/setvars.sh --force
+              ulimit -s unlimited
+              cd /work
+              ln -sf /home/wrfuser/WPS/ungrib/Variable_Tables/Vtable.GFS ./Vtable
+              /home/wrfuser/WPS/link_grib.csh gfs/gfs.*.grib2
+              /home/wrfuser/WPS/ungrib/src/ungrib.exe
+              ln -sf /home/wrfuser/WPS/metgrid/METGRID.TBL.ARW ./METGRID.TBL
+              mpirun -n 4 -ppn 4 /home/wrfuser/WPS/metgrid/src/metgrid.exe
+              ln -sf /home/wrfuser/WRF/run/RRTMG_* .
+              ln -sf /home/wrfuser/WRF/run/*.TBL .
+              ln -sf /home/wrfuser/WRF/run/ozone* .
+              mpirun -n 4 -ppn 4 /home/wrfuser/WRF/main/real.exe
+            '
+
+      - name: Validate wrfinput_d02 SST and run wrf.exe
+        run: |
+          python3 scripts/validate_wrfinput_sst.py work/wrfinput_d02
+          START_TS=$(date +%s)
+          docker run --rm \
+            --ulimit stack=-1 \
+            --shm-size=2g \
+            -v "$PWD/work:/work" \
+            ncar/iwrf:20241203 \
+            bash -lc '
+              set -euo pipefail
+              source /opt/intel/oneapi/setvars.sh --force
+              ulimit -s unlimited
+              cd /work
+              mpirun -n 4 -ppn 4 /home/wrfuser/WRF/main/wrf.exe
+              tail -n 15 rsl.error.0000
+            '
+          END_TS=$(date +%s)
+          echo "wrf.exe elapsed: $((END_TS - START_TS)) seconds"
+
+      - name: Post-process Leaflet overlays + Verify against real GOES-16/19 GLM flashes
+        run: |
+          python3 scripts/postprocess_leaflet.py \
+            --work-dir work \
+            --out-dir work/out \
+            --init-date "${{ steps.cfg.outputs.init_date }}" \
+            --run-hours "${{ inputs.run_hours }}" \
+            --mp-physics "${{ inputs.mp_physics }}" \
+            --pbl-physics "${{ inputs.pbl_physics }}"
+
+          python3 scripts/verify_hindcast_glm.py \
+            --work-dir work \
+            --out-dir work/out \
+            --init-date "${{ steps.cfg.outputs.init_date }}" \
+            --run-hours "${{ inputs.run_hours }}"
+          cat work/out/hindcast_scorecard.json
+
+      - name: Publish Hindcast + GLM Verification to dedicated Release tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.cfg.outputs.tag }}"
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" \
+              --title "Hindcast ${{ steps.cfg.outputs.init_date }} (MP=${{ inputs.mp_physics }}, PBL=${{ inputs.pbl_physics }})" \
+              --notes "Retrospective WRF 3km hindcast verified against real GOES-16/19 GLM flashes."
+          gh release upload "$TAG" work/out/* --clobber

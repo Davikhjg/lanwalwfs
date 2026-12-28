@@ -1,0 +1,68 @@
+name: 01 - Build Static Geogrid (Alagoas 9->3km)
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  build-geogrid:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free disk space on ubuntu-24.04 runner
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force
+          df -h /
+          df -i /
+
+      - name: Render static namelist.wps
+        run: |
+          mkdir -p work/geog
+          python3 scripts/render_namelists.py \
+            --init-date "20270101_00" \
+            --run-hours 6 \
+            --out-dir work
+
+      - name: Stream-extract WPS high-res mandatory geog_data (~29 GB unpacked)
+        run: |
+          curl -fsSL --retry 3 --retry-delay 10 \
+            https://www2.mmm.ucar.edu/wrf/src/wps_files/geog_high_res_mandatory.tar.gz \
+            | tar -xz -C work/geog
+          ls -la work/geog
+          df -h /
+
+      - name: Run geogrid.exe inside ncar/iwrf:20241203
+        run: |
+          chmod -R a+rwx work
+          docker run --rm \
+            --ulimit stack=-1 \
+            --shm-size=2g \
+            -v "$PWD/work:/work" \
+            ncar/iwrf:20241203 \
+            bash -lc '
+              set -euo pipefail
+              source /opt/intel/oneapi/setvars.sh --force
+              ulimit -s unlimited
+              cd /work
+              ln -sf /home/wrfuser/WPS/geogrid/GEOGRID.TBL.ARW ./GEOGRID.TBL
+              mpirun -n 4 -ppn 4 /home/wrfuser/WPS/geogrid/src/geogrid.exe
+              ls -lh geo_em.d01.nc geo_em.d02.nc
+            '
+
+      - name: Publish geo_em files to permanent Release static-geog-v1
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view static-geog-v1 >/dev/null 2>&1 || \
+            gh release create static-geog-v1 \
+              --title "Static Geogrid (Alagoas 9->3km)" \
+              --notes "Pre-generated high-res geo_em.d01.nc (100x100 @ 9km) and geo_em.d02.nc (115x100 @ 3km)."
+          gh release upload static-geog-v1 work/geo_em.d01.nc work/geo_em.d02.nc --clobber

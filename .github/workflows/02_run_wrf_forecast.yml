@@ -1,0 +1,157 @@
+name: 02 - Run WRF 3km Forecast (Alagoas)
+
+on:
+  workflow_dispatch:
+    inputs:
+      init_date:
+        description: "Ciclo UTC (YYYYMMDD_HH ou 'latest' para o 00Z mais recente)"
+        required: true
+        default: "latest"
+      run_hours:
+        description: "Horas de previsão (6 = teste de fumaça, 30 = operacional 00Z->06Z+1)"
+        required: true
+        default: "6"
+      mp_physics:
+        description: "Microfísica (6=WSM6 rápido/sem bug de raios, 8=Thompson)"
+        required: true
+        default: "6"
+      pbl_physics:
+        description: "Camada Limite (2=MYJ/Eta padrão NEB, 1=YSU/MM5)"
+        required: true
+        default: "2"
+      use_noaa_sst:
+        description: "Injetar TSM pura de 5 km da NOAA CRW?"
+        type: boolean
+        required: true
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  wrf-forecast:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free disk space on ubuntu-24.04 runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force
+          df -h /
+
+      - name: Install lightweight Python stack (no wrf-python)
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install --no-cache-dir numpy scipy xarray netCDF4 matplotlib requests
+
+      - name: Prepare workspace and download pre-baked geo_em files
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p work/gfs work/out
+          gh release download static-geog-v1 -p "geo_em.d0*.nc" -D work
+          ls -lh work/geo_em.d0*.nc
+
+      - name: Resolve cycle and download GFS 0.25° via AWS S3 byte-range (.idx)
+        id: gfs
+        run: |
+          INIT_RESOLVED=$(python3 scripts/download_gfs_s3.py \
+            --init-date "${{ inputs.init_date }}" \
+            --run-hours "${{ inputs.run_hours }}" \
+            --out-dir work/gfs)
+          echo "init_date=$INIT_RESOLVED" >> "$GITHUB_OUTPUT"
+          echo "Resolved cycle: $INIT_RESOLVED"
+          ls -lh work/gfs
+
+      - name: Fetch NOAA CRW 5km SST and build WPS Intermediate SST_CRW
+        if: ${{ inputs.use_noaa_sst }}
+        run: |
+          python3 scripts/fetch_noaa_crw_sst.py \
+            --init-date "${{ steps.gfs.outputs.init_date }}" \
+            --out-file work/SST_CRW
+          ls -lh work/SST_CRW
+
+      - name: Render namelist.wps, namelist.input and copy io_d02.txt
+        run: |
+          cp config/io_d02.txt work/io_d02.txt
+          python3 scripts/render_namelists.py \
+            --init-date "${{ steps.gfs.outputs.init_date }}" \
+            --run-hours "${{ inputs.run_hours }}" \
+            --mp-physics "${{ inputs.mp_physics }}" \
+            --pbl-physics "${{ inputs.pbl_physics }}" \
+            --use-noaa-sst "${{ inputs.use_noaa_sst }}" \
+            --out-dir work
+
+      - name: Run ungrib, metgrid, and real.exe inside ncar/iwrf:20241203
+        run: |
+          chmod -R a+rwx work
+          docker run --rm \
+            --ulimit stack=-1 \
+            --shm-size=2g \
+            -v "$PWD/work:/work" \
+            ncar/iwrf:20241203 \
+            bash -lc '
+              set -euo pipefail
+              source /opt/intel/oneapi/setvars.sh --force
+              ulimit -s unlimited
+              cd /work
+              ln -sf /home/wrfuser/WPS/ungrib/Variable_Tables/Vtable.GFS ./Vtable
+              /home/wrfuser/WPS/link_grib.csh gfs/gfs.*.grib2
+              /home/wrfuser/WPS/ungrib/src/ungrib.exe
+              ln -sf /home/wrfuser/WPS/metgrid/METGRID.TBL.ARW ./METGRID.TBL
+              mpirun -n 4 -ppn 4 /home/wrfuser/WPS/metgrid/src/metgrid.exe
+              ln -sf /home/wrfuser/WRF/run/RRTMG_* .
+              ln -sf /home/wrfuser/WRF/run/*.TBL .
+              ln -sf /home/wrfuser/WRF/run/ozone* .
+              mpirun -n 4 -ppn 4 /home/wrfuser/WRF/main/real.exe
+              tail -n 15 rsl.error.0000
+            '
+
+      - name: Validate wrfinput_d02 coastal SST before integrating wrf.exe
+        run: |
+          python3 scripts/validate_wrfinput_sst.py work/wrfinput_d02
+
+      - name: Run wrf.exe (4 MPI ranks, Intel MPI)
+        run: |
+          START_TS=$(date +%s)
+          docker run --rm \
+            --ulimit stack=-1 \
+            --shm-size=2g \
+            -v "$PWD/work:/work" \
+            ncar/iwrf:20241203 \
+            bash -lc '
+              set -euo pipefail
+              source /opt/intel/oneapi/setvars.sh --force
+              ulimit -s unlimited
+              cd /work
+              mpirun -n 4 -ppn 4 /home/wrfuser/WRF/main/wrf.exe
+              tail -n 20 rsl.error.0000
+            '
+          END_TS=$(date +%s)
+          echo "wrf.exe elapsed: $((END_TS - START_TS)) seconds"
+          ls -lh work/wrfout_d02*
+
+      - name: Post-process wrfout_d02 into Leaflet PNG overlays + summary.json
+        run: |
+          python3 scripts/postprocess_leaflet.py \
+            --work-dir work \
+            --out-dir work/out \
+            --init-date "${{ steps.gfs.outputs.init_date }}" \
+            --run-hours "${{ inputs.run_hours }}" \
+            --mp-physics "${{ inputs.mp_physics }}" \
+            --pbl-physics "${{ inputs.pbl_physics }}"
+          ls -lh work/out
+
+      - name: Publish overlays and JSON to floating 'latest' Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view latest >/dev/null 2>&1 || \
+            gh release create latest \
+              --title "Latest WRF 3km Forecast (Alagoas)" \
+              --notes "Auto-updated WRF-ARW 9->3km overlays and city time series."
+          gh release upload latest work/out/* --clobber
