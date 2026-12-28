@@ -16,15 +16,32 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.colors import BoundaryNorm, ListedColormap
 
-# GOES-19 became operational GOES-East on April 7, 2025
 GOES19_CUTOVER = datetime(2025, 4, 7, 0, 0)
 
-# Approximate bounding boxes for Alagoas macro-regions
 REGIONS = {
     "litoral": (-10.50, -8.85, -36.05, -35.10),
     "mata":    (-9.75,  -8.80, -36.40, -35.80),
     "agreste": (-10.25, -9.20, -37.05, -36.15),
     "sertao":  (-10.10, -8.85, -38.30, -37.00),
+}
+
+ALAGOAS_BORDER = [
+    (-35.15, -8.91), (-35.30, -9.15), (-35.50, -9.41), (-35.73, -9.67),
+    (-35.89, -9.84), (-36.17, -10.13), (-36.39, -10.50), (-36.58, -10.29),
+    (-36.84, -10.19), (-37.00, -9.97), (-37.28, -9.82), (-37.44, -9.75),
+    (-37.76, -9.62), (-38.12, -9.38), (-37.98, -9.20), (-37.75, -9.05),
+    (-37.55, -9.12), (-37.35, -9.15), (-37.05, -9.28), (-36.60, -9.25),
+    (-36.30, -9.20), (-35.95, -8.97), (-35.75, -8.92), (-35.45, -8.84),
+    (-35.15, -8.91),
+]
+
+MAP_CITIES = {
+    "Maceió": (-35.735, -9.666),
+    "União": (-36.032, -9.162),
+    "Anadia": (-36.304, -9.685),
+    "Arapiraca": (-36.661, -9.752),
+    "P. Açúcar": (-37.437, -9.748),
+    "Delmiro": (-37.995, -9.388),
 }
 
 REFD_LEVELS = [20, 25, 30, 35, 40, 45, 50, 55, 60, 65]
@@ -49,12 +66,7 @@ def list_glm_keys(session: requests.Session, bucket: str, dt_hour: datetime) -> 
 
 
 def fetch_flashes_from_key(
-    bucket: str,
-    key: str,
-    lat_min: float,
-    lat_max: float,
-    lon_min: float,
-    lon_max: float,
+    bucket: str, key: str, lat_min: float, lat_max: float, lon_min: float, lon_max: float
 ) -> tuple[np.ndarray, np.ndarray]:
     url = f"https://{bucket}.s3.amazonaws.com/{key}"
     try:
@@ -77,6 +89,19 @@ def fetch_flashes_from_key(
         return np.empty(0), np.empty(0)
 
 
+def draw_alagoas_overlay(ax, border_color: str = "#111111", text_color: str = "#111111") -> None:
+    blon = [p[0] for p in ALAGOAS_BORDER]
+    blat = [p[1] for p in ALAGOAS_BORDER]
+    ax.plot(blon, blat, color=border_color, linewidth=1.6, zorder=5)
+    for cname, (clon, clat) in MAP_CITIES.items():
+        ax.scatter([clon], [clat], s=18, color=border_color, marker="^", zorder=6)
+        ax.text(
+            clon + 0.04, clat + 0.03, cname, fontsize=7.5, fontweight="bold",
+            color=text_color, zorder=7,
+            bbox=dict(boxstyle="round,pad=0.12", facecolor="white", alpha=0.65, edgecolor="none"),
+        )
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--work-dir", required=True)
@@ -90,7 +115,6 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     t0 = datetime.strptime(args.init_date, "%Y%m%d_%H")
-    # Skip first 6h spin-up when run_hours >= 12
     spinup = 6 if args.run_hours >= 12 else 0
 
     files = sorted(work_dir.glob("wrfout_d02_*"))
@@ -106,7 +130,8 @@ def main() -> None:
     lon_min, lon_max = float(xlong.min()), float(xlong.max())
 
     max_refd = np.zeros_like(xlat)
-    max_lpi = np.zeros_like(xlat)
+    max_wup = np.zeros_like(xlat)
+    max_flash_min = np.zeros_like(xlat)
     max_gust = np.zeros_like(xlat)
 
     for fhr, fp in enumerate(files):
@@ -115,13 +140,13 @@ def main() -> None:
         ds = xr.open_dataset(fp)
         if "REFD_MAX" in ds:
             max_refd = np.maximum(max_refd, ds["REFD_MAX"].isel(Time=0).values)
+        if "W_UP_MAX" in ds:
+            max_wup = np.maximum(max_wup, ds["W_UP_MAX"].isel(Time=0).values)
         ic_k = "IC_FLASHRATE" if "IC_FLASHRATE" in ds else ("ic_flashrate" if "ic_flashrate" in ds else None)
         cg_k = "CG_FLASHRATE" if "CG_FLASHRATE" in ds else ("cg_flashrate" if "cg_flashrate" in ds else None)
         if ic_k or cg_k:
             fr = (ds[ic_k].isel(Time=0).values if ic_k else 0.0) + (ds[cg_k].isel(Time=0).values if cg_k else 0.0)
-            max_lpi = np.maximum(max_lpi, fr * 60.0)
-        elif "LPI" in ds:
-            max_lpi = np.maximum(max_lpi, ds["LPI"].isel(Time=0).values)
+            max_flash_min = np.maximum(max_flash_min, fr * 60.0)
         if "WSPD10MAX" in ds:
             max_gust = np.maximum(max_gust, ds["WSPD10MAX"].isel(Time=0).values * 3.6)
         ds.close()
@@ -133,8 +158,6 @@ def main() -> None:
         bucket = select_goes_bucket(dt_h)
         try:
             keys = list_glm_keys(session, bucket, dt_h)
-            # Sample every 3rd 20s file (1 file/min) to keep verification fast (~2-3 min)
-            # while capturing every thunderstorm cell footprint cleanly
             for k in keys[::3]:
                 all_keys.append((bucket, k))
         except Exception as exc:
@@ -155,7 +178,6 @@ def main() -> None:
     fl_lat = np.concatenate(lats_list) if lats_list else np.empty(0)
     fl_lon = np.concatenate(lons_list) if lons_list else np.empty(0)
 
-    # Regional scorecard (WRF max vs real GLM sampled flashes)
     scorecard = {
         "init_date": args.init_date,
         "window_utc": [
@@ -173,14 +195,14 @@ def main() -> None:
         scorecard["regions"][rname] = {
             "glm_flashes_sampled": int(fmask.sum()),
             "wrf_max_refd_dbz": round(float(max_refd[rmask].max()), 1) if rmask.any() else 0.0,
-            "wrf_max_lpi": round(float(max_lpi[rmask].max()), 2) if rmask.any() else 0.0,
+            "wrf_max_wup_ms": round(float(max_wup[rmask].max()), 1) if rmask.any() else 0.0,
+            "wrf_max_flash_min": round(float(max_flash_min[rmask].max()), 3) if rmask.any() else 0.0,
             "wrf_max_gust_kmh": round(float(max_gust[rmask].max()), 1) if rmask.any() else 0.0,
         }
 
     (out_dir / "hindcast_scorecard.json").write_text(json.dumps(scorecard, indent=2))
 
-    # Plot verification comparison figure
-    fig, axes = plt.subplots(1, 2, figsize=(13, 5.5), dpi=130, constrained_layout=True)
+    fig, axes = plt.subplots(1, 2, figsize=(13.5, 5.8), dpi=140, constrained_layout=True)
     cmap_ref = ListedColormap(REFD_COLORS)
     norm_ref = BoundaryNorm(REFD_LEVELS, cmap_ref.N, clip=True)
 
@@ -189,25 +211,27 @@ def main() -> None:
         cmap=cmap_ref, norm=norm_ref, shading="auto"
     )
     if fl_lat.size:
-        axes[0].scatter(fl_lon, fl_lat, s=4, c="black", alpha=0.55, label=f"GLM real ({fl_lat.size})")
+        axes[0].scatter(fl_lon, fl_lat, s=5, c="black", alpha=0.55, label=f"GLM real ({fl_lat.size})", zorder=4)
         axes[0].legend(loc="lower right", fontsize=8)
+    draw_alagoas_overlay(axes[0], "#111111", "#111111")
     axes[0].set_title(f"WRF Max REFD (dBZ) + Raios GLM Reais\n{args.init_date} (+{spinup}h..+{args.run_hours}h)")
     axes[0].set_xlabel("Longitude")
     axes[0].set_ylabel("Latitude")
-    fig.colorbar(im0, ax=axes[0], label="dBZ", shrink=0.8)
+    fig.colorbar(im0, ax=axes[0], label="dBZ", shrink=0.82)
 
     im1 = axes[1].pcolormesh(
-        xlong, xlat, np.ma.masked_less(max_lpi, 0.05),
-        cmap="plasma", vmin=0.05, vmax=5.0, shading="auto"
+        xlong, xlat, np.ma.masked_less(max_wup, 4.0),
+        cmap="inferno_r", vmin=4.0, vmax=22.0, shading="auto"
     )
     if fl_lat.size:
-        axes[1].scatter(fl_lon, fl_lat, s=4, c="cyan", alpha=0.55, label=f"GLM real ({fl_lat.size})")
+        axes[1].scatter(fl_lon, fl_lat, s=5, c="#00e5ff", alpha=0.65, label=f"GLM real ({fl_lat.size})", zorder=4)
         axes[1].legend(loc="lower right", fontsize=8)
-    axes[1].set_title("WRF Taxa de Raios (flashes/min) + GLM Reais")
+    draw_alagoas_overlay(axes[1], "#111111", "#111111")
+    axes[1].set_title("WRF Corrente Ascendente Máx (W_UP_MAX m/s) + GLM Reais")
     axes[1].set_xlabel("Longitude")
-    fig.colorbar(im1, ax=axes[1], label="flashes/min", shrink=0.8)
+    fig.colorbar(im1, ax=axes[1], label="m/s (>=10 m/s = núcleo elétrico)", shrink=0.82)
 
-    fig.savefig(out_dir / "verify_wrf_vs_glm.png", dpi=130)
+    fig.savefig(out_dir / "verify_wrf_vs_glm.png", dpi=140)
     plt.close(fig)
     print(f"Saved verify_wrf_vs_glm.png & hindcast_scorecard.json (flashes={fl_lat.size})")
 
