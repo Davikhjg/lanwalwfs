@@ -99,7 +99,23 @@ def main() -> None:
     hdate = t0.strftime("%Y-%m-%d_%H:00:00")
     url = build_erddap_url(t0, args.historical)
 
-    r = requests.get(url, timeout=45)
+    import time as _t
+    urls = [url, url.replace("pae-paha.pacioos.hawaii.edu/erddap/griddap/dhw_5km.nc", "coastwatch.pfeg.noaa.gov/erddap/griddap/NOAA_DHW.nc")]
+    r = None
+    last_err = None
+    for attempt in range(4):
+        for u_try in urls:
+            try:
+                r = requests.get(u_try, timeout=75)
+                if r.status_code == 200 and len(r.content) > 1000:
+                    break
+            except Exception as e:
+                last_err = e
+        if r is not None and r.status_code == 200 and len(r.content) > 1000:
+            break
+        _t.sleep(5 * (attempt + 1))
+    if r is None or r.status_code != 200:
+        raise RuntimeError(f"Falha NOAA CRW 5km apos retries: {last_err}")
     r.raise_for_status()
 
     with tempfile.NamedTemporaryFile(suffix=".nc") as tmp:
