@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 BASE = "https://opendata.dwd.de/weather/nwp/v1/m/icon"
-GRID_URL = "http://icon-downloads.mpimet.mpg.de/grids/public/edzw/icon_grid_0026_R03B07_G.nc.bz2"
+GRID_XML_URL = "http://icon-downloads.mpimet.mpg.de/dwd_grids.xml"
 UA = {"User-Agent": "Alagoas-WRF-ICON/1.0"}
 
 PLEVS = [100000, 95000, 92500, 90000, 85000, 80000, 70000, 60000, 50000, 40000, 30000, 25000, 20000, 15000, 10000, 7000, 5000]
@@ -89,7 +89,17 @@ def resolve_cycle(init_arg: str, run_hours: int) -> datetime:
     raise RuntimeError("No complete ICON 00Z/12Z cycle found on opendata.dwd.de")
 
 
-def ensure_weights(cache_dir: Path) -> tuple[Path, Path, Path]:
+def _find_grid_url() -> str:
+    import re
+    req = urllib.request.Request(GRID_XML_URL, headers=UA)
+    xml_txt = urllib.request.urlopen(req, timeout=30).read().decode("utf-8", errors="ignore")
+    m = re.search(r'(https?://[^"<\s]*icon_grid_0026_R03B07_G\.nc(?:\.bz2)?)', xml_txt)
+    if m:
+        return m.group(1).replace("https://icon-downloads.mpimet.mpg.de", "http://icon-downloads.mpimet.mpg.de")
+    return "http://icon-downloads.mpimet.mpg.de/grids/public/edzw/icon_grid_0026_R03B07_G.nc"
+
+
+def ensure_weights(cache_dir: Path, sample_url: str) -> tuple[Path, Path, Path]:
     cache_dir.mkdir(parents=True, exist_ok=True)
     target_txt = cache_dir / "target_neb.txt"
     target_txt.write_text(TARGET_GRID_TXT, encoding="utf-8")
@@ -98,17 +108,23 @@ def ensure_weights(cache_dir: Path) -> tuple[Path, Path, Path]:
 
     if not weights_nc.exists() or weights_nc.stat().st_size < 10000:
         if not grid_nc.exists() or grid_nc.stat().st_size < 1000000:
-            bz2_path = cache_dir / "icon_grid_0026_R03B07_G.nc.bz2"
-            print(f"[ICON] Downloading R3B07 grid from MPI-M...", file=sys.stderr)
-            _http_get(GRID_URL, bz2_path)
-            subprocess.run(["bunzip2", "-f", str(bz2_path)], check=True)
+            gurl = _find_grid_url()
+            print(f"[ICON] Downloading R3B07 grid: {gurl}", file=sys.stderr)
+            if gurl.endswith(".bz2"):
+                bz2_path = cache_dir / "icon_grid_0026_R03B07_G.nc.bz2"
+                _http_get(gurl, bz2_path)
+                subprocess.run(["bunzip2", "-f", str(bz2_path)], check=True)
+            else:
+                _http_get(gurl, grid_nc)
+        sample_f = cache_dir / "sample_t2m.grib2"
+        _http_get(sample_url, sample_f)
         print(f"[ICON] Generating NEB 0.125 deg CDO weights...", file=sys.stderr)
         subprocess.run(
-            ["cdo", "-s", f"gennn,{target_txt}", str(grid_nc), str(weights_nc)],
+            ["cdo", "-s", f"gennn,{target_txt}", f"-setgrid,{grid_nc}", str(sample_f), str(weights_nc)],
             check=True,
         )
+        sample_f.unlink(missing_ok=True)
     return target_txt, grid_nc, weights_nc
-
 
 def _process_one(task: tuple, target_txt: Path, grid_nc: Path, weights_nc: Path, tmp_dir: Path) -> Path:
     idx, url, kind, meta = task
@@ -183,7 +199,8 @@ def main() -> None:
     rtok = _run_token(dt0)
     print(f"[ICON] Resolved cycle {init_str} UTC", file=sys.stderr)
 
-    target_txt, grid_nc, weights_nc = ensure_weights(Path(args.cache_dir))
+    sample_url = f"{BASE}/p/T_2M/r/{rtok}/s/PT000H00M.grib2"
+    target_txt, grid_nc, weights_nc = ensure_weights(Path(args.cache_dir), sample_url)
 
     steps = list(range(0, args.run_hours + 1, 3))
     for fhr in steps:
