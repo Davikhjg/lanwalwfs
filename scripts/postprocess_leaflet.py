@@ -17,13 +17,13 @@ CITIES = {
     "Delmiro Gouveia (Sertao)": (-9.3886, -37.9992),
 }
 
-# Caixas das 4 macrorregioes de Alagoas (lat_min, lat_max, lon_min, lon_max)
 REGIONS = {
     "Litoral":       (-10.50, -8.85, -36.15, -35.10),
     "Zona da Mata":  (-9.60,  -8.85, -36.35, -35.55),
     "Agreste":       (-10.10, -9.20, -37.05, -36.15),
     "Sertao":        (-9.95,  -8.95, -38.12, -37.00),
 }
+
 
 def _save_png(arr, out_path, cmap, norm, vmin_mask):
     fig = plt.figure(figsize=(6, 5.2), dpi=140)
@@ -34,18 +34,55 @@ def _save_png(arr, out_path, cmap, norm, vmin_mask):
     fig.savefig(out_path, transparent=True, dpi=140)
     plt.close(fig)
 
+
 def _decode_time(ds):
     raw = ds.variables["Times"][0]
     if hasattr(raw, "tobytes"):
         return raw.tobytes().decode("utf-8", errors="ignore").strip()
     return "".join(c.decode("utf-8") if isinstance(c, bytes) else str(c) for c in np.atleast_1d(raw)).strip()
 
+
 def _get_var(ds, names, default=None):
     for n in names:
         if n in ds.variables:
-            v = ds.variables[n][0]
-            return np.array(v, dtype=np.float32)
+            return np.array(ds.variables[n][0], dtype=np.float32)
     return default
+
+
+def _compute_lpi_yair2010(ds, z0):
+    """Compute physical Lightning Potential Index (J/kg) in the 0C to -20C charging zone."""
+    needed = ("W", "T", "P", "PB", "PH", "PHB", "QCLOUD", "QRAIN", "QICE", "QSNOW", "QGRAUP")
+    if not all(k in ds.variables for k in needed):
+        return _get_var(ds, ["LPI"], z0)
+
+    w_stag = np.array(ds.variables["W"][0], dtype=np.float32)
+    w = 0.5 * (w_stag[:-1] + w_stag[1:])
+    ph = np.array(ds.variables["PH"][0], dtype=np.float32) + np.array(ds.variables["PHB"][0], dtype=np.float32)
+    dz = np.maximum(1.0, (ph[1:] - ph[:-1]) / 9.81)
+
+    theta = np.array(ds.variables["T"][0], dtype=np.float32) + 300.0
+    pres = np.array(ds.variables["P"][0], dtype=np.float32) + np.array(ds.variables["PB"][0], dtype=np.float32)
+    tc = theta * np.power(np.maximum(pres, 100.0) / 100000.0, 0.2854) - 273.15
+
+    qc = np.maximum(0.0, np.array(ds.variables["QCLOUD"][0], dtype=np.float32))
+    qr = np.maximum(0.0, np.array(ds.variables["QRAIN"][0], dtype=np.float32))
+    qi = np.maximum(0.0, np.array(ds.variables["QICE"][0], dtype=np.float32))
+    qs = np.maximum(0.0, np.array(ds.variables["QSNOW"][0], dtype=np.float32))
+    qg = np.maximum(0.0, np.array(ds.variables["QGRAUP"][0], dtype=np.float32))
+
+    ql = qc + qr
+    eps_ig = np.where((qi + qg) > 1e-12, 2.0 * np.sqrt(qi * qg) / (qi + qg + 1e-12), 0.0)
+    eps_sg = np.where((qs + qg) > 1e-12, 2.0 * np.sqrt(qs * qg) / (qs + qg + 1e-12), 0.0)
+    q_ice_frac = qg * 0.5 * (eps_ig + eps_sg)
+    eps = np.where((ql + q_ice_frac) > 1e-12, 2.0 * np.sqrt(ql * q_ice_frac) / (ql + q_ice_frac + 1e-12), 0.0)
+
+    mask = (tc <= 0.0) & (tc >= -20.0)
+    w_up = np.maximum(0.0, w)
+    num = np.sum(np.where(mask, eps * (w_up ** 2) * dz, 0.0), axis=0)
+    den = np.sum(np.where(mask, dz, 0.0), axis=0)
+    lpi = np.where(den > 0.0, num / np.maximum(den, 1.0), 0.0).astype(np.float32)
+    return lpi
+
 
 def main() -> None:
     ap = argparse.ArgumentParser()
@@ -63,12 +100,14 @@ def main() -> None:
     if not files:
         raise FileNotFoundError(f"Nenhum wrfout_d02_* encontrado em {args.work_dir}")
 
-    # Colormaps
     refd_cmap = ListedColormap(["#00e5ff","#00aaff","#00e676","#76ff03","#ffeb3b","#ff9800","#f44336","#d500f9"])
     refd_norm = BoundaryNorm([20, 25, 30, 35, 40, 45, 50, 55, 65], refd_cmap.N)
 
     wup_cmap = ListedColormap(["#fde047","#fb923c","#f97316","#ef4444","#d946ef","#a855f7","#ffffff"])
     wup_norm = BoundaryNorm([8, 10, 12, 14, 16, 19, 23, 35], wup_cmap.N)
+
+    lpi_cmap = ListedColormap(["#fef08a","#fde047","#fb923c","#f97316","#ef4444","#d946ef","#ffffff"])
+    lpi_norm = BoundaryNorm([0.5, 1.5, 3.0, 6.0, 10.0, 18.0, 30.0, 80.0], lpi_cmap.N)
 
     gust_cmap = ListedColormap(["#38bdf8","#22c55e","#eab308","#f97316","#ef4444","#a855f7"])
     gust_norm = BoundaryNorm([25, 35, 45, 55, 65, 80, 120], gust_cmap.N)
@@ -78,14 +117,14 @@ def main() -> None:
         lons = np.array(d0.variables["XLONG"][0], dtype=np.float32)
     bounds = [[float(lats.min()), float(lons.min())], [float(lats.max()), float(lons.max())]]
 
-    city_ij = {}
-    for cname, (clat, clon) in CITIES.items():
-        dist = (lats - clat) ** 2 + (lons - clon) ** 2
-        city_ij[cname] = np.unravel_index(np.argmin(dist), dist.shape)
-
-    reg_masks = {}
-    for rname, (la0, la1, lo0, lo1) in REGIONS.items():
-        reg_masks[rname] = (lats >= la0) & (lats <= la1) & (lons >= lo0) & (lons <= lo1)
+    city_ij = {
+        cname: np.unravel_index(np.argmin((lats - clat) ** 2 + (lons - clon) ** 2), lats.shape)
+        for cname, (clat, clon) in CITIES.items()
+    }
+    reg_masks = {
+        rname: (lats >= la0) & (lats <= la1) & (lons >= lo0) & (lons <= lo1)
+        for rname, (la0, la1, lo0, lo1) in REGIONS.items()
+    }
 
     frames = []
     cities_out = {c: [] for c in CITIES}
@@ -100,23 +139,23 @@ def main() -> None:
             if refd.ndim == 3:
                 refd = np.max(refd, axis=0)
             wup = _get_var(ds, ["W_UP_MAX"], z0)
+            lpi = _compute_lpi_yair2010(ds, z0)
+            olr = _get_var(ds, ["OLR"], z0 + 280.0)
             u10 = _get_var(ds, ["U10"], z0)
             v10 = _get_var(ds, ["V10"], z0)
             wspd_max = _get_var(ds, ["WSPD10MAX"], np.hypot(u10, v10))
             gust = wspd_max * 3.6
             t2 = _get_var(ds, ["T2"], z0 + 298.15) - 273.15
-            rainc = _get_var(ds, ["RAINC"], z0)
-            rainnc = _get_var(ds, ["RAINNC"], z0)
-            rain_tot = rainc + rainnc
+            rain_tot = _get_var(ds, ["RAINC"], z0) + _get_var(ds, ["RAINNC"], z0)
             rain_1h = np.zeros_like(rain_tot) if prev_rain is None else np.maximum(0.0, rain_tot - prev_rain)
             prev_rain = rain_tot.copy()
-            ic_f = _get_var(ds, ["IC_FLASHRATE", "ic_flashrate"], z0)
-            cg_f = _get_var(ds, ["CG_FLASHRATE", "cg_flashrate"], z0)
-            fl = np.maximum(0.0, ic_f) + np.maximum(0.0, cg_f)
+            fl = np.maximum(0.0, _get_var(ds, ["IC_FLASHRATE", "ic_flashrate"], z0)) + \
+                 np.maximum(0.0, _get_var(ds, ["CG_FLASHRATE", "cg_flashrate"], z0))
 
         tag = f"f{fhr:02d}"
         _save_png(refd, out_dir / f"refd_max_{tag}.png", refd_cmap, refd_norm, 20.0)
         _save_png(wup,  out_dir / f"wup_{tag}.png",      wup_cmap,  wup_norm,  8.0)
+        _save_png(lpi,  out_dir / f"lpi_{tag}.png",      lpi_cmap,  lpi_norm,  0.5)
         _save_png(gust, out_dir / f"gust_{tag}.png",     gust_cmap, gust_norm, 25.0)
         frames.append({"fhr": fhr, "utc": utc, "tag": tag})
 
@@ -128,6 +167,8 @@ def main() -> None:
                 "fhr": fhr, "utc": utc,
                 "refd_max_dbz": round(float(np.max(refd[i0:i1, j0:j1])), 1),
                 "w_up_max_ms":  round(float(np.max(wup[i0:i1, j0:j1])), 1),
+                "lpi_max_jkg":  round(float(np.max(lpi[i0:i1, j0:j1])), 2),
+                "olr_min_wm2":  round(float(np.min(olr[i0:i1, j0:j1])), 1),
                 "flash_rate_s": round(float(np.max(fl[i0:i1, j0:j1])), 4),
                 "gust_kmh":     round(float(np.max(gust[i0:i1, j0:j1])), 1),
                 "rain_1h_mm":   round(float(rain_1h[ci, cj]), 1),
@@ -137,12 +178,15 @@ def main() -> None:
         for rname, m in reg_masks.items():
             if not np.any(m):
                 continue
-            w_reg = wup[m]
+            w_reg, lpi_reg = wup[m], lpi[m]
             regions_out[rname].append({
                 "fhr": fhr, "utc": utc,
                 "refd_max_dbz": round(float(np.max(refd[m])), 1),
                 "w_up_max_ms":  round(float(np.max(w_reg)), 1),
-                "elec_cells":   int(np.sum(w_reg >= 10.0)),
+                "lpi_max_jkg":  round(float(np.max(lpi_reg)), 2),
+                "lpi_cells":    int(np.sum(lpi_reg >= 1.5)),
+                "elec_cells":   int(np.sum(w_reg >= 11.0)),
+                "olr_min_wm2":  round(float(np.min(olr[m])), 1),
                 "flash_rate_s": round(float(np.max(fl[m])), 4),
                 "gust_kmh":     round(float(np.max(gust[m])), 1),
                 "rain_1h_mm":   round(float(np.max(rain_1h[m])), 1),
@@ -153,13 +197,15 @@ def main() -> None:
         "run_hours": args.run_hours,
         "mp_physics": args.mp_physics,
         "pbl_physics": args.pbl_physics,
+        "has_lpi": True,
         "bounds": bounds,
         "frames": frames,
         "regions": regions_out,
         "cities": cities_out,
     }
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
-    print(f"[OK] {len(frames)} quadros (refd_max, wup, gust) + 4 regioes + {len(CITIES)} cidades salvos em {out_dir}")
+    print(f"[OK] {len(frames)} quadros (refd_max, wup, lpi, gust) + 4 regioes + {len(CITIES)} cidades salvos em {out_dir}")
+
 
 if __name__ == "__main__":
     main()
