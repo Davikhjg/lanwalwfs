@@ -143,7 +143,7 @@ def _process_one(task: tuple, target_txt: Path, grid_nc: Path, weights_nc: Path,
             f"-setgrid,{grid_nc}",
             str(raw_f), str(rem_f),
         ]
-        subprocess.run(cmd, check=True)
+        subprocess.run(cmd, check=True, stderr=subprocess.DEVNULL)
         subprocess.run([
             "grib_set", "-r", "-s",
             f"packingType=grid_simple,discipline=2,parameterCategory=3,parameterNumber=20,"
@@ -158,7 +158,7 @@ def _process_one(task: tuple, target_txt: Path, grid_nc: Path, weights_nc: Path,
             f"-remap,{target_txt},{weights_nc}",
             f"-setgrid,{grid_nc}",
             str(raw_f), str(rem_f),
-        ], check=True)
+        ], check=True, stderr=subprocess.DEVNULL)
         subprocess.run([
             "grib_set", "-r", "-s",
             f"packingType=grid_simple,discipline=2,parameterCategory=3,parameterNumber=18,"
@@ -172,7 +172,7 @@ def _process_one(task: tuple, target_txt: Path, grid_nc: Path, weights_nc: Path,
             f"-remap,{target_txt},{weights_nc}",
             f"-setgrid,{grid_nc}",
             str(raw_f), str(rem_f),
-        ], check=True)
+        ], check=True, stderr=subprocess.DEVNULL)
         set_args = "packingType=grid_simple"
         if kind == "inv":
             step_h = meta
