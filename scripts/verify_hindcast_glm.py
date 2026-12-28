@@ -108,6 +108,38 @@ def draw_alagoas_overlay(ax, border_color: str = "#111111", text_color: str = "#
         )
 
 
+LPI_LEVELS = [0.5, 1.5, 3.0, 6.0, 10.0, 18.0, 30.0, 80.0]
+LPI_COLORS = ["#fef08a", "#fde047", "#fb923c", "#f97316", "#ef4444", "#d946ef", "#ffffff"]
+
+
+def compute_lpi_yair2010(ds) -> np.ndarray:
+    needed = ("W", "T", "P", "PB", "PH", "PHB", "QCLOUD", "QRAIN", "QICE", "QSNOW", "QGRAUP")
+    if not all(k in ds for k in needed):
+        return np.zeros_like(ds["XLAT"].isel(Time=0).values, dtype=np.float32)
+    w_stag = ds["W"].isel(Time=0).values.astype(np.float32)
+    w = 0.5 * (w_stag[:-1] + w_stag[1:])
+    ph = ds["PH"].isel(Time=0).values.astype(np.float32) + ds["PHB"].isel(Time=0).values.astype(np.float32)
+    dz = np.maximum(1.0, (ph[1:] - ph[:-1]) / 9.81)
+    theta = ds["T"].isel(Time=0).values.astype(np.float32) + 300.0
+    pres = ds["P"].isel(Time=0).values.astype(np.float32) + ds["PB"].isel(Time=0).values.astype(np.float32)
+    tc = theta * np.power(np.maximum(pres, 100.0) / 100000.0, 0.2854) - 273.15
+    qc = np.maximum(0.0, ds["QCLOUD"].isel(Time=0).values.astype(np.float32))
+    qr = np.maximum(0.0, ds["QRAIN"].isel(Time=0).values.astype(np.float32))
+    qi = np.maximum(0.0, ds["QICE"].isel(Time=0).values.astype(np.float32))
+    qs = np.maximum(0.0, ds["QSNOW"].isel(Time=0).values.astype(np.float32))
+    qg = np.maximum(0.0, ds["QGRAUP"].isel(Time=0).values.astype(np.float32))
+    ql = qc + qr
+    eps_ig = np.where((qi + qg) > 1e-12, 2.0 * np.sqrt(qi * qg) / (qi + qg + 1e-12), 0.0)
+    eps_sg = np.where((qs + qg) > 1e-12, 2.0 * np.sqrt(qs * qg) / (qs + qg + 1e-12), 0.0)
+    q_ice_frac = qg * 0.5 * (eps_ig + eps_sg)
+    eps = np.where((ql + q_ice_frac) > 1e-12, 2.0 * np.sqrt(ql * q_ice_frac) / (ql + q_ice_frac + 1e-12), 0.0)
+    mask = (tc <= 0.0) & (tc >= -20.0)
+    w_up = np.maximum(0.0, w)
+    num = np.sum(np.where(mask, eps * (w_up ** 2) * dz, 0.0), axis=0)
+    den = np.sum(np.where(mask, dz, 0.0), axis=0)
+    return np.where(den > 0.0, num / np.maximum(den, 1.0), 0.0).astype(np.float32)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--work-dir", required=True)
@@ -137,6 +169,7 @@ def main() -> None:
 
     max_refd = np.zeros_like(xlat)
     max_wup = np.zeros_like(xlat)
+    max_lpi = np.zeros_like(xlat)
     max_flash_min = np.zeros_like(xlat)
     max_gust = np.zeros_like(xlat)
     rain_start = None
@@ -150,6 +183,7 @@ def main() -> None:
             max_refd = np.maximum(max_refd, ds["REFD_MAX"].isel(Time=0).values)
         if "W_UP_MAX" in ds:
             max_wup = np.maximum(max_wup, ds["W_UP_MAX"].isel(Time=0).values)
+        max_lpi = np.maximum(max_lpi, compute_lpi_yair2010(ds))
         ic_k = "IC_FLASHRATE" if "IC_FLASHRATE" in ds else ("ic_flashrate" if "ic_flashrate" in ds else None)
         cg_k = "CG_FLASHRATE" if "CG_FLASHRATE" in ds else ("cg_flashrate" if "cg_flashrate" in ds else None)
         if ic_k or cg_k:
@@ -205,6 +239,7 @@ def main() -> None:
         "glm_files_sampled": len(all_keys),
         "total_d02_flashes_sampled": int(fl_lat.size),
         "d02_max_rain_mm": round(float(total_rain.max()), 1),
+        "d02_max_lpi_jkg": round(float(max_lpi.max()), 2),
         "regions": {},
         "cities_rain_mm": {},
     }
@@ -215,6 +250,7 @@ def main() -> None:
             "glm_flashes_sampled": int(fmask.sum()),
             "wrf_max_refd_dbz": round(float(max_refd[rmask].max()), 1) if rmask.any() else 0.0,
             "wrf_max_wup_ms": round(float(max_wup[rmask].max()), 1) if rmask.any() else 0.0,
+            "wrf_max_lpi_jkg": round(float(max_lpi[rmask].max()), 2) if rmask.any() else 0.0,
             "wrf_max_flash_min": round(float(max_flash_min[rmask].max()), 3) if rmask.any() else 0.0,
             "wrf_max_gust_kmh": round(float(max_gust[rmask].max()), 1) if rmask.any() else 0.0,
             "wrf_max_rain_mm": round(float(total_rain[rmask].max()), 1) if rmask.any() else 0.0,
@@ -233,45 +269,47 @@ def main() -> None:
 
     (out_dir / "hindcast_scorecard.json").write_text(json.dumps(scorecard, indent=2))
 
-    fig, axes = plt.subplots(1, 3, figsize=(19.5, 5.6), dpi=140, constrained_layout=True)
+    fig, axes = plt.subplots(2, 2, figsize=(14.5, 11.2), dpi=140, constrained_layout=True)
+    ax0, ax1, ax2, ax3 = axes[0, 0], axes[0, 1], axes[1, 0], axes[1, 1]
+
     cmap_ref = ListedColormap(REFD_COLORS)
     norm_ref = BoundaryNorm(REFD_LEVELS, cmap_ref.N, clip=True)
-
-    im0 = axes[0].pcolormesh(
-        xlong, xlat, np.ma.masked_less(max_refd, 20.0),
-        cmap=cmap_ref, norm=norm_ref, shading="auto"
-    )
+    im0 = ax0.pcolormesh(xlong, xlat, np.ma.masked_less(max_refd, 20.0), cmap=cmap_ref, norm=norm_ref, shading="auto")
     if fl_lat.size:
-        axes[0].scatter(fl_lon, fl_lat, s=5, c="black", alpha=0.55, label=f"GLM real ({fl_lat.size})", zorder=4)
-        axes[0].legend(loc="lower right", fontsize=8)
-    draw_alagoas_overlay(axes[0], "#111111", "#111111")
-    axes[0].set_title(f"WRF Max REFD (dBZ) + Raios GLM Reais\n{args.init_date} (+{spinup}h..+{args.run_hours}h)")
-    axes[0].set_xlabel("Longitude")
-    axes[0].set_ylabel("Latitude")
-    fig.colorbar(im0, ax=axes[0], label="dBZ", shrink=0.82)
+        ax0.scatter(fl_lon, fl_lat, s=5, c="black", alpha=0.55, label=f"GLM real ({fl_lat.size})", zorder=4)
+        ax0.legend(loc="lower right", fontsize=8)
+    draw_alagoas_overlay(ax0, "#111111", "#111111")
+    ax0.set_title(f"WRF Max REFD (dBZ) + Raios GLM Reais\n{args.init_date} (+{spinup}h..+{args.run_hours}h)")
+    ax0.set_ylabel("Latitude")
+    fig.colorbar(im0, ax=ax0, label="dBZ", shrink=0.82)
 
-    im1 = axes[1].pcolormesh(
-        xlong, xlat, np.ma.masked_less(max_wup, 4.0),
-        cmap="inferno_r", vmin=4.0, vmax=22.0, shading="auto"
-    )
+    cmap_lpi = ListedColormap(LPI_COLORS)
+    norm_lpi = BoundaryNorm(LPI_LEVELS, cmap_lpi.N, clip=True)
+    im1 = ax1.pcolormesh(xlong, xlat, np.ma.masked_less(max_lpi, 0.5), cmap=cmap_lpi, norm=norm_lpi, shading="auto")
     if fl_lat.size:
-        axes[1].scatter(fl_lon, fl_lat, s=5, c="#00e5ff", alpha=0.65, label=f"GLM real ({fl_lat.size})", zorder=4)
-        axes[1].legend(loc="lower right", fontsize=8)
-    draw_alagoas_overlay(axes[1], "#111111", "#111111")
-    axes[1].set_title("WRF Corrente Ascendente Máx (W_UP_MAX m/s) + GLM Reais")
-    axes[1].set_xlabel("Longitude")
-    fig.colorbar(im1, ax=axes[1], label="m/s (>=11 m/s = núcleo elétrico)", shrink=0.82)
+        ax1.scatter(fl_lon, fl_lat, s=5, c="#00e5ff", alpha=0.70, label=f"GLM real ({fl_lat.size})", zorder=4)
+        ax1.legend(loc="lower right", fontsize=8)
+    draw_alagoas_overlay(ax1, "#111111", "#111111")
+    ax1.set_title(f"WRF LPI Físico Máx (0°C a −20°C) + GLM Reais\n(Máx d02: {max_lpi.max():.1f} J/kg)")
+    fig.colorbar(im1, ax=ax1, label="J/kg (Yair et al., 2010)", shrink=0.82)
+
+    im2 = ax2.pcolormesh(xlong, xlat, np.ma.masked_less(max_wup, 4.0), cmap="inferno_r", vmin=4.0, vmax=22.0, shading="auto")
+    if fl_lat.size:
+        ax2.scatter(fl_lon, fl_lat, s=5, c="#00e5ff", alpha=0.65, label=f"GLM real ({fl_lat.size})", zorder=4)
+        ax2.legend(loc="lower right", fontsize=8)
+    draw_alagoas_overlay(ax2, "#111111", "#111111")
+    ax2.set_title("WRF Corrente Ascendente Máx (W_UP_MAX m/s) + GLM Reais")
+    ax2.set_xlabel("Longitude")
+    ax2.set_ylabel("Latitude")
+    fig.colorbar(im2, ax=ax2, label="m/s (>=11 m/s = núcleo elétrico)", shrink=0.82)
 
     cmap_rain = ListedColormap(RAIN_COLORS)
     norm_rain = BoundaryNorm(RAIN_LEVELS, cmap_rain.N, clip=True)
-    im2 = axes[2].pcolormesh(
-        xlong, xlat, np.ma.masked_less(total_rain, 5.0),
-        cmap=cmap_rain, norm=norm_rain, shading="auto"
-    )
-    draw_alagoas_overlay(axes[2], "#111111", "#111111")
-    axes[2].set_title(f"WRF Chuva Acumulada Total (mm)\n(+{spinup}h..+{args.run_hours}h | Máx d02: {total_rain.max():.0f} mm)")
-    axes[2].set_xlabel("Longitude")
-    fig.colorbar(im2, ax=axes[2], label="mm acumulados", shrink=0.82)
+    im3 = ax3.pcolormesh(xlong, xlat, np.ma.masked_less(total_rain, 5.0), cmap=cmap_rain, norm=norm_rain, shading="auto")
+    draw_alagoas_overlay(ax3, "#111111", "#111111")
+    ax3.set_title(f"WRF Chuva Acumulada Total (mm)\n(+{spinup}h..+{args.run_hours}h | Máx d02: {total_rain.max():.0f} mm)")
+    ax3.set_xlabel("Longitude")
+    fig.colorbar(im3, ax=ax3, label="mm acumulados", shrink=0.82)
 
     fig.savefig(out_dir / "verify_wrf_vs_glm.png", dpi=140)
     plt.close(fig)
