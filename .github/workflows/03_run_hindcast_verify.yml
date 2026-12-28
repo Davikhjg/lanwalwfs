@@ -135,7 +135,7 @@ jobs:
               ln -sf /home/wrfuser/WRF/run/RRTMG_* .
               ln -sf /home/wrfuser/WRF/run/*.TBL .
               ln -sf /home/wrfuser/WRF/run/ozone* .
-              mpirun -n 4 -ppn 4 /home/wrfuser/WRF/main/real.exe
+              mpirun -n 4 -ppn 4 /home/wrfuser/WRF/main/real.exe || { tail -n 60 rsl.error.0000; exit 1; }
             '
 
       - name: Validate wrfinput_d02 SST and run wrf.exe
@@ -154,7 +154,7 @@ jobs:
               export LD_LIBRARY_PATH="$LIBS:${LD_LIBRARY_PATH:-}"
               ulimit -s unlimited
               cd /work
-              mpirun -n 4 -ppn 4 /home/wrfuser/WRF/main/wrf.exe
+              mpirun -n 4 -ppn 4 /home/wrfuser/WRF/main/wrf.exe || { tail -n 60 rsl.error.0000; exit 1; }
               tail -n 15 rsl.error.0000
             '
           END_TS=$(date +%s)
