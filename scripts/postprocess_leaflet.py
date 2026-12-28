@@ -130,6 +130,7 @@ def main() -> None:
     cities_out = {c: [] for c in CITIES}
     regions_out = {r: [] for r in REGIONS}
     prev_rain = None
+    rain_f6 = None
 
     for fhr, fp in enumerate(files):
         with nc.Dataset(fp) as ds:
@@ -148,6 +149,8 @@ def main() -> None:
             t2 = _get_var(ds, ["T2"], z0 + 298.15) - 273.15
             rain_tot = _get_var(ds, ["RAINC"], z0) + _get_var(ds, ["RAINNC"], z0)
             rain_1h = np.zeros_like(rain_tot) if prev_rain is None else np.maximum(0.0, rain_tot - prev_rain)
+            if fhr == 6:
+                rain_f6 = rain_tot.copy()
             prev_rain = rain_tot.copy()
             fl = np.maximum(0.0, _get_var(ds, ["IC_FLASHRATE", "ic_flashrate"], z0)) + \
                  np.maximum(0.0, _get_var(ds, ["CG_FLASHRATE", "cg_flashrate"], z0))
@@ -200,6 +203,13 @@ def main() -> None:
         "has_lpi": True,
         "bounds": bounds,
         "frames": frames,
+        "regions_rain_acc": {
+            rname: {
+                "max_mm": round(float(np.max(np.maximum(0.0, prev_rain - (rain_f6 if (rain_f6 is not None and len(files) > 7) else 0.0))[m])), 1),
+                "mean_mm": round(float(np.mean(np.maximum(0.0, prev_rain - (rain_f6 if (rain_f6 is not None and len(files) > 7) else 0.0))[m])), 1),
+            }
+            for rname, m in reg_masks.items() if np.any(m)
+        },
         "regions": regions_out,
         "cities": cities_out,
     }
