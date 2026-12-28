@@ -50,6 +50,12 @@ REFD_COLORS = [
     "#ff9100", "#ff3d00", "#d50000", "#d500f9",
 ]
 
+RAIN_LEVELS = [5, 10, 20, 35, 50, 75, 100, 150, 200, 300]
+RAIN_COLORS = [
+    "#b3e5fc", "#4fc3f7", "#0288d1", "#00e676", "#ffea00",
+    "#ff9100", "#ff3d00", "#d500f9", "#6a1b9a",
+]
+
 
 def select_goes_bucket(dt: datetime) -> str:
     return "noaa-goes19" if dt >= GOES19_CUTOVER else "noaa-goes16"
@@ -133,6 +139,8 @@ def main() -> None:
     max_wup = np.zeros_like(xlat)
     max_flash_min = np.zeros_like(xlat)
     max_gust = np.zeros_like(xlat)
+    rain_start = None
+    rain_end = np.zeros_like(xlat)
 
     for fhr, fp in enumerate(files):
         if fhr < spinup:
@@ -149,7 +157,16 @@ def main() -> None:
             max_flash_min = np.maximum(max_flash_min, fr * 60.0)
         if "WSPD10MAX" in ds:
             max_gust = np.maximum(max_gust, ds["WSPD10MAX"].isel(Time=0).values * 3.6)
+        rain_now = np.zeros_like(xlat)
+        for rk in ("RAINC", "RAINNC", "RAINSH"):
+            if rk in ds:
+                rain_now = rain_now + ds[rk].isel(Time=0).values
+        if rain_start is None:
+            rain_start = rain_now.copy()
+        rain_end = rain_now.copy()
         ds.close()
+
+    total_rain = np.maximum(0.0, rain_end - (rain_start if rain_start is not None else 0.0))
 
     session = requests.Session()
     all_keys: list[tuple[str, str]] = []
@@ -187,7 +204,9 @@ def main() -> None:
         "goes_bucket": select_goes_bucket(t0),
         "glm_files_sampled": len(all_keys),
         "total_d02_flashes_sampled": int(fl_lat.size),
+        "d02_max_rain_mm": round(float(total_rain.max()), 1),
         "regions": {},
+        "cities_rain_mm": {},
     }
     for rname, (la0, la1, lo0, lo1) in REGIONS.items():
         rmask = (xlat >= la0) & (xlat <= la1) & (xlong >= lo0) & (xlong <= lo1)
@@ -198,11 +217,23 @@ def main() -> None:
             "wrf_max_wup_ms": round(float(max_wup[rmask].max()), 1) if rmask.any() else 0.0,
             "wrf_max_flash_min": round(float(max_flash_min[rmask].max()), 3) if rmask.any() else 0.0,
             "wrf_max_gust_kmh": round(float(max_gust[rmask].max()), 1) if rmask.any() else 0.0,
+            "wrf_max_rain_mm": round(float(total_rain[rmask].max()), 1) if rmask.any() else 0.0,
+            "wrf_mean_rain_mm": round(float(total_rain[rmask].mean()), 1) if rmask.any() else 0.0,
+        }
+
+    ny, nx = xlat.shape
+    for cname, (clon, clat) in MAP_CITIES.items():
+        dist2 = (xlat - clat) ** 2 + (xlong - clon) ** 2
+        iy, ix = np.unravel_index(int(np.argmin(dist2)), xlat.shape)
+        box = total_rain[max(0, iy - 2):min(ny, iy + 3), max(0, ix - 2):min(nx, ix + 3)]
+        scorecard["cities_rain_mm"][cname] = {
+            "point_mm": round(float(total_rain[iy, ix]), 1),
+            "box15km_max_mm": round(float(box.max()), 1),
         }
 
     (out_dir / "hindcast_scorecard.json").write_text(json.dumps(scorecard, indent=2))
 
-    fig, axes = plt.subplots(1, 2, figsize=(13.5, 5.8), dpi=140, constrained_layout=True)
+    fig, axes = plt.subplots(1, 3, figsize=(19.5, 5.6), dpi=140, constrained_layout=True)
     cmap_ref = ListedColormap(REFD_COLORS)
     norm_ref = BoundaryNorm(REFD_LEVELS, cmap_ref.N, clip=True)
 
@@ -229,11 +260,22 @@ def main() -> None:
     draw_alagoas_overlay(axes[1], "#111111", "#111111")
     axes[1].set_title("WRF Corrente Ascendente Máx (W_UP_MAX m/s) + GLM Reais")
     axes[1].set_xlabel("Longitude")
-    fig.colorbar(im1, ax=axes[1], label="m/s (>=10 m/s = núcleo elétrico)", shrink=0.82)
+    fig.colorbar(im1, ax=axes[1], label="m/s (>=11 m/s = núcleo elétrico)", shrink=0.82)
+
+    cmap_rain = ListedColormap(RAIN_COLORS)
+    norm_rain = BoundaryNorm(RAIN_LEVELS, cmap_rain.N, clip=True)
+    im2 = axes[2].pcolormesh(
+        xlong, xlat, np.ma.masked_less(total_rain, 5.0),
+        cmap=cmap_rain, norm=norm_rain, shading="auto"
+    )
+    draw_alagoas_overlay(axes[2], "#111111", "#111111")
+    axes[2].set_title(f"WRF Chuva Acumulada Total (mm)\n(+{spinup}h..+{args.run_hours}h | Máx d02: {total_rain.max():.0f} mm)")
+    axes[2].set_xlabel("Longitude")
+    fig.colorbar(im2, ax=axes[2], label="mm acumulados", shrink=0.82)
 
     fig.savefig(out_dir / "verify_wrf_vs_glm.png", dpi=140)
     plt.close(fig)
-    print(f"Saved verify_wrf_vs_glm.png & hindcast_scorecard.json (flashes={fl_lat.size})")
+    print(f"Saved verify_wrf_vs_glm.png & hindcast_scorecard.json (flashes={fl_lat.size}, max_rain={total_rain.max():.1f}mm)")
 
 
 if __name__ == "__main__":
