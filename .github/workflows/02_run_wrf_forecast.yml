@@ -95,7 +95,7 @@ jobs:
             -v "$PWD/work:/work" \
             ncar/iwrf:20241203 \
             bash -lc '
-              set -euo pipefail
+              set -eo pipefail
               source /opt/intel/oneapi/setvars.sh --force
               ulimit -s unlimited
               cd /work
@@ -124,7 +124,7 @@ jobs:
             -v "$PWD/work:/work" \
             ncar/iwrf:20241203 \
             bash -lc '
-              set -euo pipefail
+              set -eo pipefail
               source /opt/intel/oneapi/setvars.sh --force
               ulimit -s unlimited
               cd /work
