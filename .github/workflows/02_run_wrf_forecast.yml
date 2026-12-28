@@ -108,7 +108,7 @@ jobs:
               mpirun -n 4 -ppn 4 /home/wrfuser/WPS/metgrid/src/metgrid.exe
               ln -sf /home/wrfuser/WRF/run/RRTMG_* .
               ln -sf /home/wrfuser/WRF/run/*.TBL .
-              ln -sf /home/wrfuser/WRF/run/ozone* .
+              ln -sf /home/wrfuser/WRF/run/ozone* /home/wrfuser/WRF/run/CAMtr_* /home/wrfuser/WRF/run/aerosol* /home/wrfuser/WRF/run/ETAMPNEW* /home/wrfuser/WRF/run/tr* . 2>/dev/null || true
               mpirun -n 4 -ppn 4 /home/wrfuser/WRF/main/real.exe || { tail -n 60 rsl.error.0000; exit 1; }
               tail -n 15 rsl.error.0000
             '
