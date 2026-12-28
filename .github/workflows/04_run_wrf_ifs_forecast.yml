@@ -24,6 +24,11 @@ on:
         type: boolean
         required: true
         default: true
+      verify_glm:
+        description: "Rodar verificação GOES-19 GLM e salvar em tag hindcast-*-ifs?"
+        type: boolean
+        required: true
+        default: false
 
 permissions:
   contents: write
@@ -151,14 +156,28 @@ jobs:
             --run-hours "${{ inputs.run_hours }}" \
             --mp-physics "${{ inputs.mp_physics }}" \
             --pbl-physics "${{ inputs.pbl_physics }}"
+          if [ "${{ inputs.verify_glm }}" = "true" ]; then
+            python3 scripts/verify_hindcast_glm.py \
+              --work-dir work \
+              --out-dir work/out \
+              --init-date "${{ steps.ifs.outputs.init_date }}" \
+              --run-hours "${{ inputs.run_hours }}"
+            cat work/out/hindcast_scorecard.json
+          fi
           ls -lh work/out
 
-      - name: Publish overlays and JSON to floating 'latest-ifs' Release
+      - name: Publish overlays and JSON to Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release view latest-ifs >/dev/null 2>&1 || \
-            gh release create latest-ifs \
-              --title "Latest WRF 3km Forecast - ECMWF IFS 0.25° (Alagoas)" \
-              --notes "Auto-updated WRF-ARW 9->3km driven by ECMWF IFS 0.25° Open Data + NOAA CRW 5km SST."
-          gh release upload latest-ifs work/out/* --clobber
+          if [ "${{ inputs.verify_glm }}" = "true" ]; then
+            TAG="hindcast-${{ steps.ifs.outputs.init_date }}-ifs-mp${{ inputs.mp_physics }}-pbl${{ inputs.pbl_physics }}"
+            TITLE="Hindcast IFS ${{ steps.ifs.outputs.init_date }} (MP=${{ inputs.mp_physics }}, PBL=${{ inputs.pbl_physics }})"
+            NOTES="WRF-ARW 3km driven by ECMWF IFS 0.25° Open Data verified against real GOES-19 GLM flashes."
+          else
+            TAG="latest-ifs"
+            TITLE="Latest WRF 3km Forecast - ECMWF IFS 0.25° (Alagoas)"
+            NOTES="Auto-updated WRF-ARW 9->3km driven by ECMWF IFS 0.25° Open Data + NOAA CRW 5km SST."
+          fi
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TITLE" --notes "$NOTES"
+          gh release upload "$TAG" work/out/* --clobber
