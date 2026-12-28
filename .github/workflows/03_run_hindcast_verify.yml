@@ -123,6 +123,8 @@ jobs:
             bash -lc '
               set -eo pipefail
               source /opt/intel/oneapi/setvars.sh --force
+              LIBS=$(find /home/wrfuser /usr/local /opt -maxdepth 5 \( -name "libnetcdf*.so*" -o -name "libhdf5*.so*" -o -name "libjasper*.so*" -o -name "libpng*.so*" -o -name "libaec*.so*" -o -name "libsz*.so*" \) 2>/dev/null | xargs -r -n1 dirname | sort -u | paste -sd: || true)
+              export LD_LIBRARY_PATH="$LIBS:${LD_LIBRARY_PATH:-}"
               ulimit -s unlimited
               cd /work
               ln -sf /home/wrfuser/WPS/ungrib/Variable_Tables/Vtable.GFS ./Vtable
@@ -148,6 +150,8 @@ jobs:
             bash -lc '
               set -eo pipefail
               source /opt/intel/oneapi/setvars.sh --force
+              LIBS=$(find /home/wrfuser /usr/local /opt -maxdepth 5 \( -name "libnetcdf*.so*" -o -name "libhdf5*.so*" -o -name "libjasper*.so*" -o -name "libpng*.so*" -o -name "libaec*.so*" -o -name "libsz*.so*" \) 2>/dev/null | xargs -r -n1 dirname | sort -u | paste -sd: || true)
+              export LD_LIBRARY_PATH="$LIBS:${LD_LIBRARY_PATH:-}"
               ulimit -s unlimited
               cd /work
               mpirun -n 4 -ppn 4 /home/wrfuser/WRF/main/wrf.exe
