@@ -54,7 +54,7 @@ jobs:
               export LD_LIBRARY_PATH="$LIBS:${LD_LIBRARY_PATH:-}"
               ulimit -s unlimited
               cd /work
-              ln -sf /home/wrfuser/WPS/geogrid/GEOGRID.TBL.ARW ./GEOGRID.TBL
+              mkdir -p geogrid && ln -sf /home/wrfuser/WPS/geogrid/GEOGRID.TBL.ARW geogrid/GEOGRID.TBL
               mpirun -n 4 -ppn 4 /home/wrfuser/WPS/geogrid/src/geogrid.exe
               ls -lh geo_em.d01.nc geo_em.d02.nc
             '

@@ -104,7 +104,7 @@ jobs:
               ln -sf /home/wrfuser/WPS/ungrib/Variable_Tables/Vtable.GFS ./Vtable
               /home/wrfuser/WPS/link_grib.csh gfs/gfs.*.grib2
               /home/wrfuser/WPS/ungrib/src/ungrib.exe
-              ln -sf /home/wrfuser/WPS/metgrid/METGRID.TBL.ARW ./METGRID.TBL
+              mkdir -p metgrid && ln -sf /home/wrfuser/WPS/metgrid/METGRID.TBL.ARW metgrid/METGRID.TBL
               mpirun -n 4 -ppn 4 /home/wrfuser/WPS/metgrid/src/metgrid.exe
               ln -sf /home/wrfuser/WRF/run/RRTMG_* .
               ln -sf /home/wrfuser/WRF/run/*.TBL .
