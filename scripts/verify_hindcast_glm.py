@@ -115,7 +115,12 @@ def main() -> None:
         ds = xr.open_dataset(fp)
         if "REFD_MAX" in ds:
             max_refd = np.maximum(max_refd, ds["REFD_MAX"].isel(Time=0).values)
-        if "LPI" in ds:
+        ic_k = "IC_FLASHRATE" if "IC_FLASHRATE" in ds else ("ic_flashrate" if "ic_flashrate" in ds else None)
+        cg_k = "CG_FLASHRATE" if "CG_FLASHRATE" in ds else ("cg_flashrate" if "cg_flashrate" in ds else None)
+        if ic_k or cg_k:
+            fr = (ds[ic_k].isel(Time=0).values if ic_k else 0.0) + (ds[cg_k].isel(Time=0).values if cg_k else 0.0)
+            max_lpi = np.maximum(max_lpi, fr * 60.0)
+        elif "LPI" in ds:
             max_lpi = np.maximum(max_lpi, ds["LPI"].isel(Time=0).values)
         if "WSPD10MAX" in ds:
             max_gust = np.maximum(max_gust, ds["WSPD10MAX"].isel(Time=0).values * 3.6)
@@ -192,15 +197,15 @@ def main() -> None:
     fig.colorbar(im0, ax=axes[0], label="dBZ", shrink=0.8)
 
     im1 = axes[1].pcolormesh(
-        xlong, xlat, np.ma.masked_less(max_lpi, 0.5),
-        cmap="plasma", vmin=0.5, vmax=15.0, shading="auto"
+        xlong, xlat, np.ma.masked_less(max_lpi, 0.05),
+        cmap="plasma", vmin=0.05, vmax=5.0, shading="auto"
     )
     if fl_lat.size:
         axes[1].scatter(fl_lon, fl_lat, s=4, c="cyan", alpha=0.55, label=f"GLM real ({fl_lat.size})")
         axes[1].legend(loc="lower right", fontsize=8)
-    axes[1].set_title("WRF Max LPI (m²/s²) + Raios GLM Reais")
+    axes[1].set_title("WRF Taxa de Raios (flashes/min) + GLM Reais")
     axes[1].set_xlabel("Longitude")
-    fig.colorbar(im1, ax=axes[1], label="LPI (m²/s²)", shrink=0.8)
+    fig.colorbar(im1, ax=axes[1], label="flashes/min", shrink=0.8)
 
     fig.savefig(out_dir / "verify_wrf_vs_glm.png", dpi=130)
     plt.close(fig)

@@ -86,7 +86,8 @@ def main() -> None:
 
     for fhr, fp in enumerate(files):
         ds = xr.open_dataset(fp)
-        time_str = "".join(c.decode("utf-8") for c in ds["Times"].isel(Time=0).values)
+        raw_t = ds["Times"].isel(Time=0).values
+        time_str = raw_t.item().decode("utf-8") if raw_t.ndim == 0 else "".join(c.decode("utf-8") if isinstance(c, (bytes, bytearray)) else str(c) for c in raw_t)
 
         refd = ds["REFD_MAX"].isel(Time=0).values if "REFD_MAX" in ds else np.zeros_like(xlat)
         lpi = ds["LPI"].isel(Time=0).values if "LPI" in ds else np.zeros_like(xlat)
@@ -95,8 +96,10 @@ def main() -> None:
         rain_1h = np.zeros_like(rain_tot) if prev_rain is None else np.clip(rain_tot - prev_rain, 0.0, None)
         prev_rain = rain_tot.copy()
 
-        ic_rate = ds["ic_flashrate"].isel(Time=0).values if "ic_flashrate" in ds else np.zeros_like(xlat)
-        cg_rate = ds["cg_flashrate"].isel(Time=0).values if "cg_flashrate" in ds else np.zeros_like(xlat)
+        ic_k = "IC_FLASHRATE" if "IC_FLASHRATE" in ds else ("ic_flashrate" if "ic_flashrate" in ds else None)
+        ic_rate = ds[ic_k].isel(Time=0).values if ic_k else np.zeros_like(xlat)
+        cg_k = "CG_FLASHRATE" if "CG_FLASHRATE" in ds else ("cg_flashrate" if "cg_flashrate" in ds else None)
+        cg_rate = ds[cg_k].isel(Time=0).values if cg_k else np.zeros_like(xlat)
         t2_c = ds["T2"].isel(Time=0).values - 273.15
 
         tag = f"f{fhr:02d}"
