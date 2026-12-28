@@ -1,0 +1,26 @@
+GRIB1| Level| From |  To  | metgrid  | metgrid | metgrid                                 |GRIB2|GRIB2|GRIB2|GRIB2|
+Param| Type |Level1|Level2| Name     | Units   | Description                             |Discp|Catgy|Param|Level|
+-----+------+------+------+----------+---------+-----------------------------------------+-----+-----+-----+-----+
+  11 | 100  |   *  |      | TT       | K       | Temperature                             |  0  |  0  |  0  | 100 |
+  33 | 100  |   *  |      | UU       | m s-1   | U                                       |  0  |  2  |  2  | 100 |
+  34 | 100  |   *  |      | VV       | m s-1   | V                                       |  0  |  2  |  3  | 100 |
+  52 | 100  |   *  |      | RH       | %       | Relative Humidity                       |  0  |  1  |  1  | 100 |
+   7 | 100  |   *  |      | HGT      | m       | Geopotential Height                     |  0  |  3  |  5  | 100 |
+  11 | 105  |   2  |      | TT       | K       | Temperature       at 2 m                |  0  |  0  |  0  | 103 |
+  17 | 105  |   2  |      | DEWPT    | K       | Dewpoint Temp     at 2 m                |  0  |  0  |  6  | 103 |
+     | 105  |   2  |      | RH       | %       | Relative Humidity at 2 m                |  0  |  0  |     | 103 |
+  33 | 105  |  10  |      | UU       | m s-1   | U                 at 10 m               |  0  |  2  |  2  | 103 |
+  34 | 105  |  10  |      | VV       | m s-1   | V                 at 10 m               |  0  |  2  |  3  | 103 |
+   1 |   1  |   0  |      | PSFC     | Pa      | Surface Pressure                        |  0  |  3  |  0  |   1 |
+   2 | 102  |   0  |      | PMSL     | Pa      | Sea-level Pressure                      |  0  |  3  |  0  | 101 |
+  11 |   1  |   0  |      | SKINTEMP | K       | Skin temperature                        |  0  |  0  |  0  |   1 |
+  81 |   1  |   0  |      | LANDSEA  | proprtn | Land/Sea flag (1=land, 0=sea)           |  2  |  0  |  0  |   1 |
+  11 | 112  |   0  |   7  | ST000007 | K       | T of 0-7 cm ground layer                |  0  |  0  |  0  | 106 |
+  11 | 112  |   7  |  28  | ST007028 | K       | T of 7-28 cm ground layer               |  0  |  0  |  0  | 106 |
+  11 | 112  |  28  | 100  | ST028100 | K       | T of 28-100 cm ground layer             |  0  |  0  |  0  | 106 |
+  11 | 112  | 100  | 289  | ST100289 | K       | T of 100-289 cm ground layer            |  0  |  0  |  0  | 106 |
+ 144 | 112  |   0  |   7  | SM000007 | fraction| Soil Moisture of 0-7 cm ground layer    |  2  |  0  | 192 | 106 |
+ 144 | 112  |   7  |  28  | SM007028 | fraction| Soil Moisture of 7-28 cm ground layer   |  2  |  0  | 192 | 106 |
+ 144 | 112  |  28  | 100  | SM028100 | fraction| Soil Moisture of 28-100 cm ground layer |  2  |  0  | 192 | 106 |
+ 144 | 112  | 100  | 289  | SM100289 | fraction| Soil Moisture of 100-289 cm ground layer|  2  |  0  | 192 | 106 |
+-----+------+------+------+----------+---------+-----------------------------------------+-----+-----+-----+-----+

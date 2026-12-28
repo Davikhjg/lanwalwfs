@@ -13,6 +13,7 @@ def main() -> None:
     ap.add_argument("--mp-physics", type=int, default=6)
     ap.add_argument("--pbl-physics", type=int, default=2)
     ap.add_argument("--use-noaa-sst", default="true")
+    ap.add_argument("--num-metgrid-levels", type=int, default=34)
     ap.add_argument("--out-dir", required=True)
     args = ap.parse_args()
 
@@ -52,6 +53,7 @@ def main() -> None:
         "{{MP}}": str(args.mp_physics),
         "{{PBL}}": str(args.pbl_physics),
         "{{SFCLAY}}": str(sfclay),
+        "{{NUM_METGRID_LEVELS}}": str(args.num_metgrid_levels),
     }
     wrf_out = wrf_tpl
     for k, v in replacements.items():
