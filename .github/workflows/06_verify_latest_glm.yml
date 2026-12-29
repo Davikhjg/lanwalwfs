@@ -1,0 +1,72 @@
+name: 06 - Verify Latest Forecast vs GOES GLM (2 min)
+
+on:
+  workflow_dispatch:
+    inputs:
+      member:
+        description: "Release do membro para auditar contra o GOES-19 GLM"
+        type: choice
+        required: true
+        default: "latest-icon"
+        options:
+          - "latest-icon"
+          - "latest-ifs"
+          - "latest"
+
+permissions:
+  contents: write
+
+jobs:
+  verify-glm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install lightweight Python dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install numpy requests xarray netcdf4 matplotlib
+
+      - name: Download summary.json and verify_grids.npz from release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p work/out
+          gh release download "${{ inputs.member }}" -p "summary.json" -p "verify_grids.npz" -D work
+
+      - name: Run GOES-19 GLM verification (2x2 PNG + scorecard)
+        id: meta
+        run: |
+          python3 - << 'PYEOF'
+          import json, os, subprocess
+          s = json.load(open("work/summary.json"))
+          init_date = s["init_date"]
+          run_hours = int(s["run_hours"])
+          mp = s.get("mp_physics", 8)
+          pbl = s.get("pbl_physics", 2)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+              fh.write(f"init_date={init_date}\nrun_hours={run_hours}\nmp={mp}\npbl={pbl}\n")
+          subprocess.run([
+              "python3", "scripts/verify_hindcast_glm.py",
+              "--grids-npz", "work/verify_grids.npz",
+              "--out-dir", "work/out",
+              "--init-date", init_date,
+              "--run-hours", str(run_hours),
+          ], check=True)
+          PYEOF
+          cat work/out/hindcast_scorecard.json
+
+      - name: Publish verification PNG and scorecard to archive tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          SHORT="${{ inputs.member }}"
+          SHORT="${SHORT#latest-}"
+          [ "$SHORT" = "latest" ] && SHORT="gfs"
+          TAG="verify-${{ steps.meta.outputs.init_date }}-${SHORT}"
+          TITLE="Verify ${SHORT^^} ${{ steps.meta.outputs.init_date }} vs GOES-19 GLM"
+          NOTES="Auditoria pós-evento (MP=${{ steps.meta.outputs.mp }}, PBL=${{ steps.meta.outputs.pbl }}, ${{ steps.meta.outputs.run_hours }}h) a partir de ${{ inputs.member }}."
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TITLE" --notes "$NOTES"
+          gh release upload "$TAG" work/out/verify_wrf_vs_glm.png work/out/hindcast_scorecard.json --clobber
+          gh release upload "${{ inputs.member }}" work/out/verify_wrf_vs_glm.png work/out/hindcast_scorecard.json --clobber

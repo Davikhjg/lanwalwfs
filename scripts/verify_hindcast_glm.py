@@ -142,7 +142,8 @@ def compute_lpi_yair2010(ds) -> np.ndarray:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--work-dir", required=True)
+    ap.add_argument("--work-dir", default="")
+    ap.add_argument("--grids-npz", default="")
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--init-date", required=True, help="YYYYMMDD_HH")
     ap.add_argument("--run-hours", type=int, required=True)
@@ -155,56 +156,68 @@ def main() -> None:
     t0 = datetime.strptime(args.init_date, "%Y%m%d_%H")
     spinup = 6 if args.run_hours >= 12 else 0
 
-    files = sorted(work_dir.glob("wrfout_d02_*"))
-    if not files:
-        raise FileNotFoundError("No wrfout_d02_* files found!")
+    if args.grids_npz:
+        z = np.load(args.grids_npz)
+        xlat, xlong = z["xlat"], z["xlong"]
+        lat_min, lat_max = float(xlat.min()), float(xlat.max())
+        lon_min, lon_max = float(xlong.min()), float(xlong.max())
+        max_refd = z["max_refd"]
+        max_wup = z["max_wup"]
+        max_lpi = z["max_lpi"]
+        max_gust = z["max_gust"]
+        max_flash_min = z["max_flash_min"]
+        total_rain = z["total_rain"]
+    else:
+      files = sorted(work_dir.glob("wrfout_d02_*"))
+      if not files:
+          raise FileNotFoundError("No wrfout_d02_* files found!")
 
-    ds0 = xr.open_dataset(files[0])
-    xlat = ds0["XLAT"].isel(Time=0).values
-    xlong = ds0["XLONG"].isel(Time=0).values
-    ds0.close()
+      ds0 = xr.open_dataset(files[0])
+      xlat = ds0["XLAT"].isel(Time=0).values
+      xlong = ds0["XLONG"].isel(Time=0).values
+      ds0.close()
 
-    lat_min, lat_max = float(xlat.min()), float(xlat.max())
-    lon_min, lon_max = float(xlong.min()), float(xlong.max())
+      lat_min, lat_max = float(xlat.min()), float(xlat.max())
+      lon_min, lon_max = float(xlong.min()), float(xlong.max())
 
-    max_refd = np.zeros_like(xlat)
-    max_wup = np.zeros_like(xlat)
-    max_lpi = np.zeros_like(xlat)
-    max_flash_min = np.zeros_like(xlat)
-    max_gust = np.zeros_like(xlat)
-    rain_start = None
-    rain_end = np.zeros_like(xlat)
+      max_refd = np.zeros_like(xlat)
+      max_wup = np.zeros_like(xlat)
+      max_lpi = np.zeros_like(xlat)
+      max_flash_min = np.zeros_like(xlat)
+      max_gust = np.zeros_like(xlat)
+      rain_start = None
+      rain_end = np.zeros_like(xlat)
 
-    for _, fp in enumerate(files):
-        ds = xr.open_dataset(fp)
-        raw_t = ds["Times"].isel(Time=0).values
-        t_str = raw_t.tobytes().decode("utf-8", errors="ignore").strip() if hasattr(raw_t, "tobytes") else str(raw_t)
-        fhr_real = (datetime.strptime(t_str[:16], "%Y-%m-%d_%H:%M") - t0).total_seconds() / 3600.0
-        if fhr_real < spinup:
-            ds.close()
-            continue
-        if "REFD_MAX" in ds:
-            max_refd = np.maximum(max_refd, ds["REFD_MAX"].isel(Time=0).values)
-        if "W_UP_MAX" in ds:
-            max_wup = np.maximum(max_wup, ds["W_UP_MAX"].isel(Time=0).values)
-        max_lpi = np.maximum(max_lpi, compute_lpi_yair2010(ds))
-        ic_k = "IC_FLASHRATE" if "IC_FLASHRATE" in ds else ("ic_flashrate" if "ic_flashrate" in ds else None)
-        cg_k = "CG_FLASHRATE" if "CG_FLASHRATE" in ds else ("cg_flashrate" if "cg_flashrate" in ds else None)
-        if ic_k or cg_k:
-            fr = (ds[ic_k].isel(Time=0).values if ic_k else 0.0) + (ds[cg_k].isel(Time=0).values if cg_k else 0.0)
-            max_flash_min = np.maximum(max_flash_min, fr * 60.0)
-        if "WSPD10MAX" in ds:
-            max_gust = np.maximum(max_gust, ds["WSPD10MAX"].isel(Time=0).values * 3.6)
-        rain_now = np.zeros_like(xlat)
-        for rk in ("RAINC", "RAINNC", "RAINSH"):
-            if rk in ds:
-                rain_now = rain_now + ds[rk].isel(Time=0).values
-        if rain_start is None:
-            rain_start = rain_now.copy()
-        rain_end = rain_now.copy()
-        ds.close()
+      for _, fp in enumerate(files):
+          ds = xr.open_dataset(fp)
+          raw_t = ds["Times"].isel(Time=0).values
+          t_str = raw_t.tobytes().decode("utf-8", errors="ignore").strip() if hasattr(raw_t, "tobytes") else str(raw_t)
+          fhr_real = (datetime.strptime(t_str[:16], "%Y-%m-%d_%H:%M") - t0).total_seconds() / 3600.0
+          if fhr_real < spinup:
+              ds.close()
+              continue
+          if "REFD_MAX" in ds:
+              max_refd = np.maximum(max_refd, ds["REFD_MAX"].isel(Time=0).values)
+          if "W_UP_MAX" in ds:
+              max_wup = np.maximum(max_wup, ds["W_UP_MAX"].isel(Time=0).values)
+          max_lpi = np.maximum(max_lpi, compute_lpi_yair2010(ds))
+          ic_k = "IC_FLASHRATE" if "IC_FLASHRATE" in ds else ("ic_flashrate" if "ic_flashrate" in ds else None)
+          cg_k = "CG_FLASHRATE" if "CG_FLASHRATE" in ds else ("cg_flashrate" if "cg_flashrate" in ds else None)
+          if ic_k or cg_k:
+              fr = (ds[ic_k].isel(Time=0).values if ic_k else 0.0) + (ds[cg_k].isel(Time=0).values if cg_k else 0.0)
+              max_flash_min = np.maximum(max_flash_min, fr * 60.0)
+          if "WSPD10MAX" in ds:
+              max_gust = np.maximum(max_gust, ds["WSPD10MAX"].isel(Time=0).values * 3.6)
+          rain_now = np.zeros_like(xlat)
+          for rk in ("RAINC", "RAINNC", "RAINSH"):
+              if rk in ds:
+                  rain_now = rain_now + ds[rk].isel(Time=0).values
+          if rain_start is None:
+              rain_start = rain_now.copy()
+          rain_end = rain_now.copy()
+          ds.close()
 
-    total_rain = np.maximum(0.0, rain_end - (rain_start if rain_start is not None else 0.0))
+      total_rain = np.maximum(0.0, rain_end - (rain_start if rain_start is not None else 0.0))
 
     session = requests.Session()
     all_keys: list[tuple[str, str]] = []

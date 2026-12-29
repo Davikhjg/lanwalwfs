@@ -135,6 +135,12 @@ def main() -> None:
     regions_out = {r: [] for r in REGIONS}
     prev_rain = None
     rain_f6 = None
+    spinup = 6.0 if args.run_hours >= 12 else 0.0
+    v_refd = np.zeros_like(lats)
+    v_wup = np.zeros_like(lats)
+    v_lpi = np.zeros_like(lats)
+    v_gust = np.zeros_like(lats)
+    v_fl = np.zeros_like(lats)
 
     for idx, fp in enumerate(files):
         with nc.Dataset(fp) as ds:
@@ -159,6 +165,13 @@ def main() -> None:
                 rain_f6 = rain_tot.copy()
             prev_rain = rain_tot.copy()
             fl = np.maximum(0.0, _get_var(ds, ["IC_FLASHRATE", "ic_flashrate"], z0)) +                  np.maximum(0.0, _get_var(ds, ["CG_FLASHRATE", "cg_flashrate"], z0))
+
+            if fhr >= spinup:
+                v_refd = np.maximum(v_refd, refd)
+                v_wup = np.maximum(v_wup, wup)
+                v_lpi = np.maximum(v_lpi, lpi)
+                v_gust = np.maximum(v_gust, gust)
+                v_fl = np.maximum(v_fl, fl * 60.0)
 
         tag = f"f{idx:03d}"
         _save_png(refd, out_dir / f"refd_max_{tag}.png", refd_cmap, refd_norm, 20.0)
@@ -202,6 +215,12 @@ def main() -> None:
 
     rain_base = rain_f6 if (rain_f6 is not None and args.run_hours >= 12) else 0.0
     rain_acc = np.maximum(0.0, prev_rain - rain_base)
+    np.savez_compressed(
+        out_dir / "verify_grids.npz",
+        xlat=lats, xlong=lons,
+        max_refd=v_refd, max_wup=v_wup, max_lpi=v_lpi,
+        max_gust=v_gust, max_flash_min=v_fl, total_rain=rain_acc,
+    )
     summary = {
         "init_date": args.init_date,
         "run_hours": args.run_hours,
