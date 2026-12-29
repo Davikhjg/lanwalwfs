@@ -16,7 +16,7 @@ on:
         required: true
         default: "8"
       pbl_physics:
-        description: "Camada Limite (2=MYJ/Eta padrão NEB, 1=YSU/MM5)"
+        description: "Camada Limite (2=MYJ/Eta, 5=MYNN2.5, 1=YSU/MM5)"
         required: true
         default: "2"
       use_noaa_sst:

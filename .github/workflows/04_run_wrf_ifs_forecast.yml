@@ -16,7 +16,7 @@ on:
         required: true
         default: "8"
       pbl_physics:
-        description: "Camada Limite (2=MYJ padrão AL, 1=YSU)"
+        description: "Camada Limite (2=MYJ, 5=MYNN2.5, 1=YSU)"
         required: true
         default: "2"
       use_noaa_sst:
