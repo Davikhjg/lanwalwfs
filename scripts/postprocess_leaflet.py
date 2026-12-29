@@ -3,12 +3,12 @@ import argparse, glob, json, os
 from datetime import datetime
 from pathlib import Path
 import numpy as np
-from scipy.ndimage import zoom
+from scipy.ndimage import zoom, gaussian_filter
 import netCDF4 as nc
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from matplotlib.colors import ListedColormap, BoundaryNorm
+from matplotlib.colors import LinearSegmentedColormap, Normalize, PowerNorm
 
 CITIES = {
     "Maceio (Litoral)": (-9.6658, -35.7350),
@@ -27,13 +27,27 @@ REGIONS = {
 }
 
 
+def _make_rgba_cmap(stops, vmin, vmax, gamma=1.0):
+    if gamma == 1.0:
+        nodes = [((v - vmin) / (vmax - vmin), col) for v, col in stops]
+        norm = Normalize(vmin=vmin, vmax=vmax, clip=True)
+    else:
+        nodes = [(((v - vmin) / (vmax - vmin)) ** gamma, col) for v, col in stops]
+        norm = PowerNorm(gamma=gamma, vmin=vmin, vmax=vmax, clip=True)
+    return LinearSegmentedColormap.from_list("wrf_rgba", nodes, N=256), norm
+
+
 def _save_png(arr, out_path, cmap, norm, vmin_mask):
-    smooth = zoom(arr.astype(np.float32), 3, order=1)
+    a = arr.astype(np.float32)
+    hi = float(np.nanmax(a)) if a.size else 0.0
+    smooth = gaussian_filter(zoom(a, 4, order=1), sigma=0.75)
+    if hi > 0.0:
+        smooth = np.clip(smooth, 0.0, hi)
     fig = plt.figure(figsize=(6, 5.2), dpi=180)
     ax = fig.add_axes([0, 0, 1, 1])
     ax.axis("off")
     data = np.ma.masked_less(smooth, vmin_mask)
-    ax.imshow(data, origin="lower", cmap=cmap, norm=norm, aspect="auto", interpolation="nearest")
+    ax.imshow(data, origin="lower", cmap=cmap, norm=norm, aspect="auto", interpolation="bilinear")
     fig.savefig(out_path, transparent=True, dpi=180)
     plt.close(fig)
 
@@ -98,23 +112,50 @@ def main() -> None:
 
     t0 = datetime.strptime(args.init_date, "%Y%m%d_%H")
 
-    # Paleta NEXRAD / Radar Doppler (13 faixas suaves 20-66 dBZ)
-    refd_cmap = ListedColormap([
-        "#00d4ff", "#0099ff", "#00e676", "#00c853", "#76ff03",
-        "#ffeb3b", "#ffc107", "#ff9800", "#ff5722", "#e53935",
-        "#b71c1c", "#e040fb", "#ffffff"
-    ])
-    refd_norm = BoundaryNorm([20, 24, 28, 32, 36, 40, 43, 46, 49, 52, 55, 58, 62, 66], refd_cmap.N)
+    # Paletas contínuas RGBA com borda suave (Windy / RadarScope HD)
+    refd_cmap, refd_norm = _make_rgba_cmap([
+        (16.0, (0.00, 0.78, 1.00, 0.00)),
+        (20.0, (0.00, 0.83, 1.00, 0.48)),
+        (24.0, (0.00, 0.65, 1.00, 0.80)),
+        (28.0, (0.00, 0.90, 0.46, 0.88)),
+        (34.0, (0.20, 0.88, 0.20, 0.92)),
+        (40.0, (0.98, 0.92, 0.18, 0.95)),
+        (45.0, (1.00, 0.60, 0.00, 0.96)),
+        (50.0, (0.96, 0.20, 0.14, 0.98)),
+        (55.0, (0.76, 0.06, 0.16, 0.99)),
+        (60.0, (0.88, 0.25, 0.98, 1.00)),
+        (66.0, (1.00, 1.00, 1.00, 1.00)),
+    ], 16.0, 66.0)
 
-    # Paleta LPI calibrada para Alagoas (1.5 a 250 J/kg)
-    lpi_cmap = ListedColormap(["#fef08a", "#fde047", "#fb923c", "#f97316", "#ef4444", "#d946ef", "#ffffff"])
-    lpi_norm = BoundaryNorm([1.5, 3.0, 8.0, 20.0, 40.0, 80.0, 150.0, 250.0], lpi_cmap.N)
+    lpi_cmap, lpi_norm = _make_rgba_cmap([
+        (1.0,   (0.99, 0.94, 0.54, 0.00)),
+        (2.0,   (0.99, 0.88, 0.28, 0.55)),
+        (6.0,   (0.99, 0.70, 0.18, 0.82)),
+        (18.0,  (0.98, 0.45, 0.09, 0.92)),
+        (45.0,  (0.94, 0.22, 0.22, 0.96)),
+        (100.0, (0.85, 0.27, 0.94, 0.99)),
+        (220.0, (1.00, 1.00, 1.00, 1.00)),
+    ], 1.0, 220.0, gamma=0.4)
 
-    wup_cmap = ListedColormap(["#fde047", "#fb923c", "#f97316", "#ef4444", "#d946ef", "#a855f7", "#ffffff"])
-    wup_norm = BoundaryNorm([8, 10, 12, 14, 16, 19, 23, 35], wup_cmap.N)
+    wup_cmap, wup_norm = _make_rgba_cmap([
+        (6.5,  (0.99, 0.88, 0.28, 0.00)),
+        (8.5,  (0.99, 0.88, 0.28, 0.58)),
+        (11.5, (0.98, 0.57, 0.24, 0.85)),
+        (15.0, (0.94, 0.27, 0.27, 0.94)),
+        (20.0, (0.85, 0.27, 0.94, 0.98)),
+        (26.0, (0.66, 0.33, 0.97, 1.00)),
+        (34.0, (1.00, 1.00, 1.00, 1.00)),
+    ], 6.5, 34.0)
 
-    gust_cmap = ListedColormap(["#38bdf8", "#22c55e", "#eab308", "#f97316", "#ef4444", "#a855f7"])
-    gust_norm = BoundaryNorm([25, 35, 45, 55, 65, 80, 120], gust_cmap.N)
+    gust_cmap, gust_norm = _make_rgba_cmap([
+        (22.0,  (0.22, 0.74, 0.97, 0.00)),
+        (28.0,  (0.22, 0.74, 0.97, 0.52)),
+        (38.0,  (0.13, 0.77, 0.37, 0.78)),
+        (48.0,  (0.92, 0.70, 0.03, 0.88)),
+        (60.0,  (0.98, 0.45, 0.09, 0.94)),
+        (75.0,  (0.94, 0.27, 0.27, 0.98)),
+        (110.0, (0.66, 0.33, 0.97, 1.00)),
+    ], 22.0, 110.0)
 
     with nc.Dataset(files[0]) as d0:
         lats = np.array(d0.variables["XLAT"][0], dtype=np.float32)
@@ -174,10 +215,10 @@ def main() -> None:
                 v_fl = np.maximum(v_fl, fl * 60.0)
 
         tag = f"f{idx:03d}"
-        _save_png(refd, out_dir / f"refd_max_{tag}.png", refd_cmap, refd_norm, 20.0)
-        _save_png(lpi,  out_dir / f"lpi_{tag}.png",      lpi_cmap,  lpi_norm,  1.5)
-        _save_png(wup,  out_dir / f"wup_{tag}.png",      wup_cmap,  wup_norm,  8.0)
-        _save_png(gust, out_dir / f"gust_{tag}.png",     gust_cmap, gust_norm, 25.0)
+        _save_png(refd, out_dir / f"refd_max_{tag}.png", refd_cmap, refd_norm, 16.0)
+        _save_png(lpi,  out_dir / f"lpi_{tag}.png",      lpi_cmap,  lpi_norm,  1.0)
+        _save_png(wup,  out_dir / f"wup_{tag}.png",      wup_cmap,  wup_norm,  6.5)
+        _save_png(gust, out_dir / f"gust_{tag}.png",     gust_cmap, gust_norm, 22.0)
         frames.append({"fhr": fhr, "utc": utc, "tag": tag})
 
         ny, nx = lats.shape
