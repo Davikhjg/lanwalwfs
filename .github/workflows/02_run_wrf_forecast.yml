@@ -12,9 +12,9 @@ on:
         required: true
         default: "6"
       mp_physics:
-        description: "Microfísica (6=WSM6 rápido/sem bug de raios, 8=Thompson)"
+        description: "Microfísica (8=Thompson padrão AL, 6=WSM6)"
         required: true
-        default: "6"
+        default: "8"
       pbl_physics:
         description: "Camada Limite (2=MYJ/Eta padrão NEB, 1=YSU/MM5)"
         required: true
