@@ -108,7 +108,7 @@ def draw_alagoas_overlay(ax, border_color: str = "#111111", text_color: str = "#
         )
 
 
-LPI_LEVELS = [0.5, 1.5, 3.0, 6.0, 10.0, 18.0, 30.0, 80.0]
+LPI_LEVELS = [1.5, 3.0, 8.0, 20.0, 40.0, 80.0, 150.0, 250.0]
 LPI_COLORS = ["#fef08a", "#fde047", "#fb923c", "#f97316", "#ef4444", "#d946ef", "#ffffff"]
 
 
@@ -175,10 +175,14 @@ def main() -> None:
     rain_start = None
     rain_end = np.zeros_like(xlat)
 
-    for fhr, fp in enumerate(files):
-        if fhr < spinup:
-            continue
+    for _, fp in enumerate(files):
         ds = xr.open_dataset(fp)
+        raw_t = ds["Times"].isel(Time=0).values
+        t_str = raw_t.tobytes().decode("utf-8", errors="ignore").strip() if hasattr(raw_t, "tobytes") else str(raw_t)
+        fhr_real = (datetime.strptime(t_str[:16], "%Y-%m-%d_%H:%M") - t0).total_seconds() / 3600.0
+        if fhr_real < spinup:
+            ds.close()
+            continue
         if "REFD_MAX" in ds:
             max_refd = np.maximum(max_refd, ds["REFD_MAX"].isel(Time=0).values)
         if "W_UP_MAX" in ds:
@@ -285,7 +289,7 @@ def main() -> None:
 
     cmap_lpi = ListedColormap(LPI_COLORS)
     norm_lpi = BoundaryNorm(LPI_LEVELS, cmap_lpi.N, clip=True)
-    im1 = ax1.pcolormesh(xlong, xlat, np.ma.masked_less(max_lpi, 0.5), cmap=cmap_lpi, norm=norm_lpi, shading="auto")
+    im1 = ax1.pcolormesh(xlong, xlat, np.ma.masked_less(max_lpi, 1.5), cmap=cmap_lpi, norm=norm_lpi, shading="auto")
     if fl_lat.size:
         ax1.scatter(fl_lon, fl_lat, s=5, c="#00e5ff", alpha=0.70, label=f"GLM real ({fl_lat.size})", zorder=4)
         ax1.legend(loc="lower right", fontsize=8)
