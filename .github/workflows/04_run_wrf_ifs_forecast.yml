@@ -1,6 +1,8 @@
 name: 04 - Run WRF 3km Forecast - ECMWF IFS 0.25° (Alagoas)
 
 on:
+  schedule:
+    - cron: "30 7 * * *"
   workflow_dispatch:
     inputs:
       init_date:
@@ -67,15 +69,15 @@ jobs:
         id: ifs
         run: |
           INIT_RESOLVED=$(python3 scripts/download_ecmwf_ifs.py \
-            --init-date "${{ inputs.init_date }}" \
-            --run-hours "${{ inputs.run_hours }}" \
+            --init-date "${{ inputs.init_date || 'latest' }}" \
+            --run-hours "${{ inputs.run_hours || '30' }}" \
             --out-dir work/ifs)
           echo "init_date=$INIT_RESOLVED" >> "$GITHUB_OUTPUT"
           echo "Resolved IFS cycle: $INIT_RESOLVED"
           ls -lh work/ifs
 
       - name: Fetch NOAA CRW 5km SST and build WPS Intermediate SST_CRW
-        if: ${{ inputs.use_noaa_sst }}
+        if: ${{ github.event_name == 'schedule' || inputs.use_noaa_sst }}
         run: |
           python3 scripts/fetch_noaa_crw_sst.py \
             --init-date "${{ steps.ifs.outputs.init_date }}" \
@@ -88,10 +90,10 @@ jobs:
           cp config/Vtable.ECMWF_IFS work/Vtable
           python3 scripts/render_namelists.py \
             --init-date "${{ steps.ifs.outputs.init_date }}" \
-            --run-hours "${{ inputs.run_hours }}" \
-            --mp-physics "${{ inputs.mp_physics }}" \
-            --pbl-physics "${{ inputs.pbl_physics }}" \
-            --use-noaa-sst "${{ inputs.use_noaa_sst }}" \
+            --run-hours "${{ inputs.run_hours || '30' }}" \
+            --mp-physics "${{ inputs.mp_physics || '8' }}" \
+            --pbl-physics "${{ inputs.pbl_physics || '2' }}" \
+            --use-noaa-sst "${{ github.event_name == 'schedule' && 'true' || inputs.use_noaa_sst }}" \
             --num-metgrid-levels 15 \
             --out-dir work
 
@@ -153,15 +155,15 @@ jobs:
             --work-dir work \
             --out-dir work/out \
             --init-date "${{ steps.ifs.outputs.init_date }}" \
-            --run-hours "${{ inputs.run_hours }}" \
-            --mp-physics "${{ inputs.mp_physics }}" \
-            --pbl-physics "${{ inputs.pbl_physics }}"
+            --run-hours "${{ inputs.run_hours || '30' }}" \
+            --mp-physics "${{ inputs.mp_physics || '8' }}" \
+            --pbl-physics "${{ inputs.pbl_physics || '2' }}"
           if [ "${{ inputs.verify_glm }}" = "true" ]; then
             python3 scripts/verify_hindcast_glm.py \
               --work-dir work \
               --out-dir work/out \
               --init-date "${{ steps.ifs.outputs.init_date }}" \
-              --run-hours "${{ inputs.run_hours }}"
+              --run-hours "${{ inputs.run_hours || '30' }}"
             cat work/out/hindcast_scorecard.json
           fi
           ls -lh work/out
@@ -171,8 +173,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if [ "${{ inputs.verify_glm }}" = "true" ]; then
-            TAG="hindcast-${{ steps.ifs.outputs.init_date }}-ifs-mp${{ inputs.mp_physics }}-pbl${{ inputs.pbl_physics }}"
-            TITLE="Hindcast IFS ${{ steps.ifs.outputs.init_date }} (MP=${{ inputs.mp_physics }}, PBL=${{ inputs.pbl_physics }})"
+            TAG="hindcast-${{ steps.ifs.outputs.init_date }}-ifs-mp${{ inputs.mp_physics || '8' }}-pbl${{ inputs.pbl_physics || '2' }}"
+            TITLE="Hindcast IFS ${{ steps.ifs.outputs.init_date }} (MP=${{ inputs.mp_physics || '8' }}, PBL=${{ inputs.pbl_physics || '2' }})"
             NOTES="WRF-ARW 3km driven by ECMWF IFS 0.25° Open Data verified against real GOES-19 GLM flashes."
           else
             TAG="latest-ifs"

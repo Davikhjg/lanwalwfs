@@ -1,6 +1,8 @@
 name: 02 - Run WRF 3km Forecast (Alagoas)
 
 on:
+  schedule:
+    - cron: "30 7 * * *"
   workflow_dispatch:
     inputs:
       init_date:
@@ -60,15 +62,15 @@ jobs:
         id: gfs
         run: |
           INIT_RESOLVED=$(python3 scripts/download_gfs_s3.py \
-            --init-date "${{ inputs.init_date }}" \
-            --run-hours "${{ inputs.run_hours }}" \
+            --init-date "${{ inputs.init_date || 'latest' }}" \
+            --run-hours "${{ inputs.run_hours || '30' }}" \
             --out-dir work/gfs)
           echo "init_date=$INIT_RESOLVED" >> "$GITHUB_OUTPUT"
           echo "Resolved cycle: $INIT_RESOLVED"
           ls -lh work/gfs
 
       - name: Fetch NOAA CRW 5km SST and build WPS Intermediate SST_CRW
-        if: ${{ inputs.use_noaa_sst }}
+        if: ${{ github.event_name == 'schedule' || inputs.use_noaa_sst }}
         run: |
           python3 scripts/fetch_noaa_crw_sst.py \
             --init-date "${{ steps.gfs.outputs.init_date }}" \
@@ -80,10 +82,10 @@ jobs:
           cp config/io_d02.txt work/io_d02.txt
           python3 scripts/render_namelists.py \
             --init-date "${{ steps.gfs.outputs.init_date }}" \
-            --run-hours "${{ inputs.run_hours }}" \
-            --mp-physics "${{ inputs.mp_physics }}" \
-            --pbl-physics "${{ inputs.pbl_physics }}" \
-            --use-noaa-sst "${{ inputs.use_noaa_sst }}" \
+            --run-hours "${{ inputs.run_hours || '30' }}" \
+            --mp-physics "${{ inputs.mp_physics || '8' }}" \
+            --pbl-physics "${{ inputs.pbl_physics || '2' }}" \
+            --use-noaa-sst "${{ github.event_name == 'schedule' && 'true' || inputs.use_noaa_sst }}" \
             --out-dir work
 
       - name: Run ungrib, metgrid, and real.exe inside ncar/iwrf:20241203
@@ -145,9 +147,9 @@ jobs:
             --work-dir work \
             --out-dir work/out \
             --init-date "${{ steps.gfs.outputs.init_date }}" \
-            --run-hours "${{ inputs.run_hours }}" \
-            --mp-physics "${{ inputs.mp_physics }}" \
-            --pbl-physics "${{ inputs.pbl_physics }}"
+            --run-hours "${{ inputs.run_hours || '30' }}" \
+            --mp-physics "${{ inputs.mp_physics || '8' }}" \
+            --pbl-physics "${{ inputs.pbl_physics || '2' }}"
           ls -lh work/out
 
       - name: Publish overlays and JSON to floating 'latest' Release
