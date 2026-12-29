@@ -99,23 +99,34 @@ def main() -> None:
     hdate = t0.strftime("%Y-%m-%d_%H:00:00")
     url = build_erddap_url(t0, args.historical)
 
-    import time as _t
-    urls = [url, url.replace("pae-paha.pacioos.hawaii.edu/erddap/griddap/dhw_5km.nc", "coastwatch.pfeg.noaa.gov/erddap/griddap/NOAA_DHW.nc")]
+    import socket, time as _t
+    import urllib3.util.connection as _u3conn
+    _u3conn.allowed_gai_family = lambda: socket.AF_INET  # força IPv4 (evita Errno 101 no Actions)
+
+    t_sel = f"({(t0 - timedelta(days=1)).strftime('%Y-%m-%dT12:00:00Z')})" if args.historical else "last"
+    urls = [
+        url,
+        f"https://coastwatch.pfeg.noaa.gov/erddap/griddap/NOAA_DHW.nc?CRW_SST[{t_sel}][({LAT_MAX}):1:({LAT_MIN})][({LON_MIN}):1:({LON_MAX})]",
+        f"https://polarwatch.noaa.gov/erddap/griddap/NOAA_DHW.nc?CRW_SST[{t_sel}][({LAT_MAX}):1:({LAT_MIN})][({LON_MIN}):1:({LON_MAX})]",
+    ]
     r = None
     last_err = None
-    for attempt in range(4):
+    for attempt in range(3):
         for u_try in urls:
             try:
-                r = requests.get(u_try, timeout=75)
-                if r.status_code == 200 and len(r.content) > 1000:
+                resp = requests.get(u_try, timeout=45)
+                if resp.status_code == 200 and len(resp.content) > 1000:
+                    r = resp
                     break
+                last_err = f"HTTP {resp.status_code} ({u_try.split('/')[2]})"
             except Exception as e:
                 last_err = e
-        if r is not None and r.status_code == 200 and len(r.content) > 1000:
+        if r is not None:
             break
-        _t.sleep(5 * (attempt + 1))
-    if r is None or r.status_code != 200:
-        raise RuntimeError(f"Falha NOAA CRW 5km apos retries: {last_err}")
+        _t.sleep(4 * (attempt + 1))
+    if r is None:
+        print(f"[WARN] NOAA CRW 5km indisponivel ({last_err}) — seguindo com a TSM nativa do modelo!")
+        return
     r.raise_for_status()
 
     with tempfile.NamedTemporaryFile(suffix=".nc") as tmp:

@@ -102,7 +102,7 @@ jobs:
             --init-date "${{ steps.cfg.outputs.init_date }}" \
             --out-file work/SST_CRW \
             --historical
-          ls -lh work/SST_CRW
+          ls -lh work/SST_CRW 2>/dev/null || echo "[WARN] Seguindo com TSM nativa do modelo"
 
       - name: Render namelists and run WPS + real.exe
         run: |

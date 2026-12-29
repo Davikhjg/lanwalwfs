@@ -30,7 +30,7 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     wps_tpl = (repo_root / "config" / "namelist.wps.template").read_text()
-    constants_line = " constants_name = './SST_CRW'," if use_sst else ""
+    constants_line = " constants_name = './SST_CRW'," if (use_sst and (out_dir / "SST_CRW").exists()) else ""
     wps_out = (
         wps_tpl.replace("{{START_DATE}}", t0.strftime("%Y-%m-%d_%H:00:00"))
         .replace("{{END_DATE}}", t1.strftime("%Y-%m-%d_%H:00:00"))
