@@ -104,9 +104,10 @@ def ensure_weights(cache_dir: Path, sample_url: str) -> tuple[Path, Path, Path]:
     target_txt = cache_dir / "target_neb.txt"
     target_txt.write_text(TARGET_GRID_TXT, encoding="utf-8")
     grid_nc = cache_dir / "icon_grid_0026_R03B07_G.nc"
-    weights_nc = cache_dir / "weights_neb_r3b07.nc"
+    weights_con = cache_dir / "weights_neb_r3b07_con.nc"
+    weights_nn = cache_dir / "weights_neb_r3b07_nn.nc"
 
-    if not weights_nc.exists() or weights_nc.stat().st_size < 10000:
+    if not weights_con.exists() or weights_con.stat().st_size < 10000 or not weights_nn.exists():
         if not grid_nc.exists() or grid_nc.stat().st_size < 1000000:
             gurl = _find_grid_url()
             print(f"[ICON] Downloading R3B07 grid: {gurl}", file=sys.stderr)
@@ -118,16 +119,16 @@ def ensure_weights(cache_dir: Path, sample_url: str) -> tuple[Path, Path, Path]:
                 _http_get(gurl, grid_nc)
         sample_f = cache_dir / "sample_t2m.grib2"
         _http_get(sample_url, sample_f)
-        print(f"[ICON] Generating NEB 0.125 deg CDO weights...", file=sys.stderr)
-        subprocess.run(
-            ["cdo", "-s", f"gennn,{target_txt}", f"-setgrid,{grid_nc}", str(sample_f), str(weights_nc)],
-            check=True,
-        )
+        print(f"[ICON] Generating NEB 0.125 deg CDO weights (gencon + gennn)...", file=sys.stderr)
+        subprocess.run(["cdo", "-s", f"gencon,{target_txt}", f"-setgrid,{grid_nc}", str(sample_f), str(weights_con)], check=True)
+        subprocess.run(["cdo", "-s", f"gennn,{target_txt}",  f"-setgrid,{grid_nc}", str(sample_f), str(weights_nn)], check=True)
         sample_f.unlink(missing_ok=True)
-    return target_txt, grid_nc, weights_nc
+    return target_txt, grid_nc, (weights_con, weights_nn)
 
-def _process_one(task: tuple, target_txt: Path, grid_nc: Path, weights_nc: Path, tmp_dir: Path) -> Path:
+def _process_one(task: tuple, target_txt: Path, grid_nc: Path, weights_pair: tuple, tmp_dir: Path) -> Path:
     idx, url, kind, meta = task
+    weights_con, weights_nn = weights_pair
+    weights_nc = weights_nn if kind in ("inv", "fr_land") else weights_con
     raw_f = tmp_dir / f"raw_{idx:04d}.grib2"
     rem_f = tmp_dir / f"rem_{idx:04d}.grib2"
     out_f = tmp_dir / f"out_{idx:04d}.grib2"
@@ -180,14 +181,16 @@ def _process_one(task: tuple, target_txt: Path, grid_nc: Path, weights_nc: Path,
             str(rem_f), str(out_f),
         ], check=True)
     else:
+        cdo_ops = ["-gec,0.5"] if kind == "fr_land" else []
         subprocess.run([
             "cdo", "-s", "-f", "grb2",
+            *cdo_ops,
             f"-remap,{target_txt},{weights_nc}",
             f"-setgrid,{grid_nc}",
             str(raw_f), str(rem_f),
         ], check=True, stderr=subprocess.DEVNULL)
         set_args = "packingType=grid_simple"
-        if kind == "inv":
+        if kind in ("inv", "fr_land"):
             step_h = meta
             set_args += f",stepUnits=1,forecastTime={step_h}"
         subprocess.run(["grib_set", "-r", "-s", set_args, str(rem_f), str(out_f)], check=True)
@@ -229,7 +232,7 @@ def main() -> None:
             tasks.append((idx, f"{BASE}/p/{sv}/r/{rtok}/s/{st}", "std", None))
             idx += 1
         for iv in INV_VARS:
-            tasks.append((idx, f"{BASE}/p/{iv}/r/{rtok}/s/PT000H00M.grib2", "inv", fhr))
+            tasks.append((idx, f"{BASE}/p/{iv}/r/{rtok}/s/PT000H00M.grib2", "fr_land" if iv == "FR_LAND" else "inv", fhr))
             idx += 1
         for lv_m, tc, bc in SOIL_T:
             tasks.append((idx, f"{BASE}/p/T_SO/lvt1/106/lv1/{lv_m}/r/{rtok}/s/{st}", "t_so", (tc, bc)))

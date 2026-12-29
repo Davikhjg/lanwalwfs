@@ -10,7 +10,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--init-date", required=True, help="YYYYMMDD_HH")
     ap.add_argument("--run-hours", type=int, required=True)
-    ap.add_argument("--mp-physics", type=int, default=6)
+    ap.add_argument("--mp-physics", type=int, default=8)
     ap.add_argument("--pbl-physics", type=int, default=2)
     ap.add_argument("--use-noaa-sst", default="true")
     ap.add_argument("--num-metgrid-levels", type=int, default=34)
@@ -21,7 +21,7 @@ def main() -> None:
     t1 = t0 + timedelta(hours=args.run_hours)
     use_sst = str(args.use_noaa_sst).lower() in ("true", "1", "yes")
 
-    sfclay = 2 if args.pbl_physics == 2 else 1
+    sfclay = 5 if args.pbl_physics == 5 else (2 if args.pbl_physics == 2 else 1)
     run_days = args.run_hours // 24
     run_hours_mod = args.run_hours % 24
 

@@ -22,27 +22,30 @@ def stream_for_hh(hh: str) -> str:
     return "oper" if hh in ("00", "12") else "scda"
 
 
-def build_urls(ymd: str, hh: str, fhr: int) -> tuple[str, str]:
+def build_url_pairs(ymd: str, hh: str, fhr: int, res: str = "0p1") -> list[tuple[str, str]]:
     st = stream_for_hh(hh)
-    prefix = f"{BASE_URL}/{ymd}/{hh}z/ifs/0p25/{st}/{ymd}{hh}0000-{fhr}h-{st}-fc"
-    return f"{prefix}.index", f"{prefix}.grib2"
+    prefix = f"{BASE_URL}/{ymd}/{hh}z/ifs/{res}/{st}/{ymd}{hh}0000-{fhr}h-{st}-fc"
+    if res == "0p1":
+        return [(f"{prefix}-sfc.index", f"{prefix}-sfc.grib2"), (f"{prefix}-pl.index", f"{prefix}-pl.grib2")]
+    return [(f"{prefix}.index", f"{prefix}.grib2")]
 
 
-def resolve_latest_cycle(session: requests.Session, run_hours: int) -> str:
+def resolve_latest_cycle(session: requests.Session, run_hours: int) -> tuple[str, str]:
     now = datetime.now(timezone.utc)
-    for delta_h in range(0, 60, 6):
-        dt = (now - timedelta(hours=delta_h)).replace(minute=0, second=0, microsecond=0)
-        hh_int = (dt.hour // 12) * 12
-        dt = dt.replace(hour=hh_int)
-        ymd, hh = dt.strftime("%Y%m%d"), f"{hh_int:02d}"
-        idx_url, _ = build_urls(ymd, hh, run_hours)
-        try:
-            r = session.head(idx_url, timeout=15)
-            if r.status_code == 200:
-                return f"{ymd}_{hh}"
-        except Exception:
-            pass
-    raise RuntimeError("No recent ECMWF IFS 0.25 Open Data 00Z/12Z cycle found.")
+    for res in ("0p1", "0p25"):
+        for delta_h in range(0, 60, 6):
+            dt = (now - timedelta(hours=delta_h)).replace(minute=0, second=0, microsecond=0)
+            hh_int = (dt.hour // 12) * 12
+            dt = dt.replace(hour=hh_int)
+            ymd, hh = dt.strftime("%Y%m%d"), f"{hh_int:02d}"
+            pairs = build_url_pairs(ymd, hh, run_hours, res)
+            try:
+                if all(session.head(idx_u, timeout=15).status_code == 200 for idx_u, _ in pairs):
+                    print(f"[IFS] Using resolution {res} for cycle {ymd}_{hh}", file=sys.stderr)
+                    return f"{ymd}_{hh}", res
+            except Exception:
+                pass
+    raise RuntimeError("No recent ECMWF IFS 0.1/0.25 Open Data 00Z/12Z cycle found.")
 
 
 def wanted(entry: dict) -> bool:
@@ -104,28 +107,29 @@ def fetch_range(session: requests.Session, url: str, start: int, end: int) -> by
     raise RuntimeError(f"Short read on {url} bytes={start}-{end}")
 
 
-def download_fhour(session: requests.Session, ymd: str, hh: str, fhr: int, out_dir: Path) -> None:
-    idx_url, grib_url = build_urls(ymd, hh, fhr)
-    r = session.get(idx_url, timeout=30)
-    r.raise_for_status()
-    entries = [json.loads(ln) for ln in r.text.splitlines() if ln.strip().startswith("{")]
-    selected = sorted([e for e in entries if wanted(e)], key=lambda e: e["_offset"])
-    if len(selected) < 80:
-        raise RuntimeError(f"Unexpected IFS message count ({len(selected)}) for f{fhr:03d}")
-
-    ranges: list[list[int]] = []
-    for e in selected:
-        s, e_end = e["_offset"], e["_offset"] + e["_length"] - 1
-        if ranges and s == ranges[-1][1] + 1:
-            ranges[-1][1] = e_end
-        else:
-            ranges.append([s, e_end])
-
+def download_fhour(session: requests.Session, ymd: str, hh: str, fhr: int, out_dir: Path, res: str = "0p1") -> None:
     raw_path = out_dir / f"raw_ifs_f{fhr:03d}.grib2"
     final_path = out_dir / f"ifs.{ymd}_{hh}.f{fhr:03d}.grib2"
+    tot_msgs, tot_ranges = 0, 0
     with raw_path.open("wb") as fh:
-        for s, e_end in ranges:
-            fh.write(fetch_range(session, grib_url, s, e_end))
+        for idx_url, grib_url in build_url_pairs(ymd, hh, fhr, res):
+            r = session.get(idx_url, timeout=30)
+            r.raise_for_status()
+            entries = [json.loads(ln) for ln in r.text.splitlines() if ln.strip().startswith("{")]
+            selected = sorted([e for e in entries if wanted(e)], key=lambda e: e["_offset"])
+            ranges: list[list[int]] = []
+            for e in selected:
+                s, e_end = e["_offset"], e["_offset"] + e["_length"] - 1
+                if ranges and s == ranges[-1][1] + 1:
+                    ranges[-1][1] = e_end
+                else:
+                    ranges.append([s, e_end])
+            for s, e_end in ranges:
+                fh.write(fetch_range(session, grib_url, s, e_end))
+            tot_msgs += len(selected)
+            tot_ranges += len(ranges)
+    if tot_msgs < 80:
+        raise RuntimeError(f"Unexpected IFS message count ({tot_msgs}) for f{fhr:03d}")
 
     subprocess.run(
         ["grib_set", "-r", "-s", "packingType=grid_simple", str(raw_path), str(final_path)],
@@ -133,7 +137,7 @@ def download_fhour(session: requests.Session, ymd: str, hh: str, fhr: int, out_d
     )
     raw_path.unlink(missing_ok=True)
     n_patched = patch_grib2_inplace(final_path)
-    print(f"[IFS] f{fhr:03d}: {len(selected)} msgs ({len(ranges)} ranges), patched={n_patched}, size={final_path.stat().st_size/1e6:.1f} MB", file=sys.stderr)
+    print(f"[IFS-{res}] f{fhr:03d}: {tot_msgs} msgs ({tot_ranges} ranges), patched={n_patched}, size={final_path.stat().st_size/1e6:.1f} MB", file=sys.stderr)
 
 
 def main() -> None:
@@ -146,10 +150,16 @@ def main() -> None:
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     session = requests.Session()
-    init = resolve_latest_cycle(session, args.run_hours) if args.init_date.lower() == "latest" else args.init_date
+    if args.init_date.lower() == "latest":
+        init, res = resolve_latest_cycle(session, args.run_hours)
+    else:
+        init = args.init_date
+        ymd_t, hh_t = init.split("_")
+        pairs_01 = build_url_pairs(ymd_t, hh_t, args.run_hours, "0p1")
+        res = "0p1" if all(session.head(u, timeout=15).status_code == 200 for u, _ in pairs_01) else "0p25"
     ymd, hh = init.split("_")
     for fhr in range(0, args.run_hours + 1, 3):
-        download_fhour(session, ymd, hh, fhr, out_dir)
+        download_fhour(session, ymd, hh, fhr, out_dir, res=res)
     print(init)
 
 
