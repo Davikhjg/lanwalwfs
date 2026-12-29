@@ -1,8 +1,6 @@
 name: 02 - Run WRF 3km Forecast (Alagoas)
 
 on:
-  schedule:
-    - cron: "30 7 * * *"
   workflow_dispatch:
     inputs:
       init_date:

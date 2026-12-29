@@ -1,8 +1,6 @@
 name: 06 - Verify Latest Forecast vs GOES GLM (2 min)
 
 on:
-  schedule:
-    - cron: "30 6 * * *"
   workflow_dispatch:
     inputs:
       member:

@@ -1,8 +1,6 @@
 name: 04 - Run WRF 3km Forecast - ECMWF IFS 0.25° (Alagoas)
 
 on:
-  schedule:
-    - cron: "30 7 * * *"
   workflow_dispatch:
     inputs:
       init_date:
