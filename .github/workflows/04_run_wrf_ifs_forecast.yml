@@ -1,4 +1,4 @@
-name: 04 - Run WRF 3km Forecast - ECMWF IFS 0.25° (Alagoas)
+name: 04 - Run WRF 3km Forecast - ECMWF IFS 0.1° (~9km) (Alagoas)
 
 on:
   workflow_dispatch:
@@ -63,7 +63,7 @@ jobs:
           gh release download static-geog-v1 -p "geo_em.d0*.nc" -D work
           ls -lh work/geo_em.d0*.nc
 
-      - name: Resolve cycle and download ECMWF IFS 0.25° Open Data
+      - name: Resolve cycle and download ECMWF IFS 0.1° (~9km) Open Data
         id: ifs
         run: |
           INIT_RESOLVED=$(python3 scripts/download_ecmwf_ifs.py \
@@ -173,11 +173,11 @@ jobs:
           if [ "${{ inputs.verify_glm }}" = "true" ]; then
             TAG="hindcast-${{ steps.ifs.outputs.init_date }}-ifs-mp${{ inputs.mp_physics || '8' }}-pbl${{ inputs.pbl_physics || '2' }}"
             TITLE="Hindcast IFS ${{ steps.ifs.outputs.init_date }} (MP=${{ inputs.mp_physics || '8' }}, PBL=${{ inputs.pbl_physics || '2' }})"
-            NOTES="WRF-ARW 3km driven by ECMWF IFS 0.25° Open Data verified against real GOES-19 GLM flashes."
+            NOTES="WRF-ARW 3km driven by ECMWF IFS 0.1° (~9km) Open Data verified against real GOES-19 GLM flashes."
           else
             TAG="latest-ifs"
-            TITLE="Latest WRF 3km Forecast - ECMWF IFS 0.25° (Alagoas)"
-            NOTES="Auto-updated WRF-ARW 9->3km driven by ECMWF IFS 0.25° Open Data + NOAA CRW 5km SST."
+            TITLE="Latest WRF 3km Forecast - ECMWF IFS 0.1° (~9km) (Alagoas)"
+            NOTES="Auto-updated WRF-ARW 9->3km driven by ECMWF IFS 0.1° (~9km) Open Data + NOAA CRW 5km SST."
           fi
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TITLE" --notes "$NOTES"
           gh release upload "$TAG" work/out/* --clobber
