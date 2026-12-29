@@ -37,18 +37,19 @@ def _make_rgba_cmap(stops, vmin, vmax, gamma=1.0):
     return LinearSegmentedColormap.from_list("wrf_rgba", nodes, N=256), norm
 
 
-def _save_png(arr, out_path, cmap, norm, vmin_mask):
-    a = arr.astype(np.float32)
-    hi = float(np.nanmax(a)) if a.size else 0.0
+def _save_png(arr, out_path, cmap, norm, vmin_mask=None, dpi=180):
+    a = np.nan_to_num(arr.astype(np.float32), nan=0.0)
+    lo = float(np.min(a)) if a.size else 0.0
+    hi = float(np.max(a)) if a.size else 0.0
     smooth = gaussian_filter(zoom(a, 4, order=1), sigma=0.75)
-    if hi > 0.0:
-        smooth = np.clip(smooth, 0.0, hi)
-    fig = plt.figure(figsize=(6, 5.2), dpi=180)
+    if hi > lo:
+        smooth = np.clip(smooth, lo, hi)
+    fig = plt.figure(figsize=(6, 5.2), dpi=dpi)
     ax = fig.add_axes([0, 0, 1, 1])
     ax.axis("off")
-    data = np.ma.masked_less(smooth, vmin_mask)
+    data = np.ma.masked_less(smooth, vmin_mask) if vmin_mask is not None else smooth
     ax.imshow(data, origin="lower", cmap=cmap, norm=norm, aspect="auto", interpolation="bilinear")
-    fig.savefig(out_path, transparent=True, dpi=180)
+    fig.savefig(out_path, transparent=True, dpi=dpi)
     plt.close(fig)
 
 
@@ -92,6 +93,78 @@ def _compute_lpi_yair2010(ds, z0):
     num = np.sum(np.where(mask, eps * (w_up ** 2) * dz, 0.0), axis=0)
     den = np.sum(np.where(mask, dz, 0.0), axis=0)
     return np.where(den > 0.0, num / np.maximum(den, 1.0), 0.0).astype(np.float32)
+
+
+def _compute_sbcape(ds, z0):
+    needed = ("T", "P", "PB", "PH", "PHB", "QVAPOR")
+    if not all(k in ds.variables for k in needed):
+        return z0.copy()
+    ph = np.array(ds.variables["PH"][0], dtype=np.float32) + np.array(ds.variables["PHB"][0], dtype=np.float32)
+    dz = np.maximum(1.0, (ph[1:] - ph[:-1]) / 9.81)
+    pres = np.array(ds.variables["P"][0], dtype=np.float32) + np.array(ds.variables["PB"][0], dtype=np.float32)
+    theta = np.array(ds.variables["T"][0], dtype=np.float32) + 300.0
+    tk = theta * np.power(np.maximum(pres, 100.0) / 100000.0, 0.2854)
+    qv = np.maximum(0.0, np.array(ds.variables["QVAPOR"][0], dtype=np.float32))
+    p0 = np.maximum(pres[0], 50000.0)
+    t0_k = np.maximum(tk[0], 220.0)
+    q0 = np.maximum(qv[0], 1e-6)
+    e0 = np.maximum(1.0, (q0 * p0) / (0.622 + 0.378 * q0))
+    ln_e = np.log(e0 / 611.2)
+    td0_k = np.minimum(243.5 * ln_e / np.maximum(17.67 - ln_e, 1.0) + 273.15, t0_k)
+    t_lcl = 56.0 + 1.0 / (1.0 / np.maximum(td0_k - 56.0, 1.0) + np.log(t0_k / np.maximum(td0_k, 150.0)) / 800.0)
+    p_lcl = p0 * np.power(np.clip(t_lcl / t0_k, 0.2, 1.0), 1.0 / 0.2854)
+    tp, qp = t0_k.copy(), q0.copy()
+    cape = np.zeros_like(z0, dtype=np.float32)
+    Rd, cp, Lv, g = 287.05, 1004.0, 2.501e6, 9.81
+    for k in range(1, pres.shape[0]):
+        pk = np.maximum(pres[k], 5000.0)
+        p_prev = np.maximum(pres[k - 1], 5000.0)
+        p_mid = 0.5 * (pk + p_prev)
+        dp = pk - p_prev
+        dry = pk >= p_lcl
+        tp_dry = t0_k * np.power(pk / p0, 0.2854)
+        es = 611.2 * np.exp(17.67 * (tp - 273.15) / np.maximum(tp - 29.65, 10.0))
+        rs = 0.622 * es / np.maximum(p_mid - es, 100.0)
+        dT_dp = (Rd * tp / (cp * p_mid)) * (1.0 + (Lv * rs) / (Rd * tp)) / (1.0 + (Lv * Lv * 0.622 * rs) / (cp * Rd * tp * tp))
+        tp = np.where(dry, tp_dry, tp + dT_dp * dp)
+        es_k = 611.2 * np.exp(17.67 * (tp - 273.15) / np.maximum(tp - 29.65, 10.0))
+        rs_k = 0.622 * es_k / np.maximum(pk - es_k, 100.0)
+        qp = np.where(dry, q0, np.minimum(qp, rs_k))
+        tv_p = tp * (1.0 + 0.61 * qp)
+        tv_e = tk[k] * (1.0 + 0.61 * qv[k])
+        buoy = g * (tv_p - tv_e) / np.maximum(tv_e, 150.0)
+        cape += np.where(buoy > 0.0, buoy * dz[k], 0.0)
+    return np.clip(cape, 0.0, 6000.0).astype(np.float32)
+
+
+def _compute_graupel_path(ds, z0):
+    needed = ("T", "P", "PB", "PH", "PHB", "QGRAUP")
+    if not all(k in ds.variables for k in needed):
+        return z0.copy()
+    ph = np.array(ds.variables["PH"][0], dtype=np.float32) + np.array(ds.variables["PHB"][0], dtype=np.float32)
+    dz = np.maximum(1.0, (ph[1:] - ph[:-1]) / 9.81)
+    pres = np.array(ds.variables["P"][0], dtype=np.float32) + np.array(ds.variables["PB"][0], dtype=np.float32)
+    tk = (np.array(ds.variables["T"][0], dtype=np.float32) + 300.0) * np.power(np.maximum(pres, 100.0) / 100000.0, 0.2854)
+    rho = pres / np.maximum(287.05 * tk, 100.0)
+    qg = np.maximum(0.0, np.array(ds.variables["QGRAUP"][0], dtype=np.float32))
+    return np.sum(rho * qg * dz, axis=0).astype(np.float32)
+
+
+def _compute_td2(ds, t2, z0):
+    if "Q2" not in ds.variables or "PSFC" not in ds.variables:
+        return t2 - 4.0
+    q2 = np.maximum(1e-6, np.array(ds.variables["Q2"][0], dtype=np.float32))
+    psfc = np.maximum(50000.0, np.array(ds.variables["PSFC"][0], dtype=np.float32))
+    e_hpa = np.maximum(0.1, (q2 * psfc) / (0.622 + 0.378 * q2) / 100.0)
+    ln_e = np.log(e_hpa / 6.112)
+    td = 243.5 * ln_e / np.maximum(17.67 - ln_e, 1.0)
+    return np.minimum(td, t2).astype(np.float32)
+
+
+def _compute_conv10(u10, v10):
+    du_dx = np.gradient(gaussian_filter(u10, sigma=1.0), 3000.0, axis=1)
+    dv_dy = np.gradient(gaussian_filter(v10, sigma=1.0), 3000.0, axis=0)
+    return np.maximum(0.0, -(du_dx + dv_dy) * 1e4).astype(np.float32)
 
 
 def main() -> None:
@@ -157,6 +230,62 @@ def main() -> None:
         (110.0, (0.66, 0.33, 0.97, 1.00)),
     ], 22.0, 110.0)
 
+    rain_cmap, rain_norm = _make_rgba_cmap([
+        (0.5,   (0.22, 0.74, 0.97, 0.00)),
+        (2.0,   (0.22, 0.74, 0.97, 0.55)),
+        (8.0,   (0.13, 0.80, 0.42, 0.78)),
+        (20.0,  (0.98, 0.90, 0.20, 0.88)),
+        (40.0,  (0.98, 0.48, 0.10, 0.94)),
+        (75.0,  (0.92, 0.16, 0.20, 0.98)),
+        (130.0, (0.85, 0.27, 0.94, 1.00)),
+    ], 0.5, 130.0, gamma=0.6)
+
+    cape_cmap, cape_norm = _make_rgba_cmap([
+        (300.0,  (0.99, 0.94, 0.54, 0.00)),
+        (700.0,  (0.99, 0.88, 0.28, 0.48)),
+        (1400.0, (0.98, 0.62, 0.16, 0.70)),
+        (2200.0, (0.95, 0.32, 0.18, 0.82)),
+        (3200.0, (0.85, 0.16, 0.58, 0.90)),
+        (4500.0, (0.66, 0.33, 0.97, 0.95)),
+    ], 300.0, 4500.0)
+
+    t2_cmap, t2_norm = _make_rgba_cmap([
+        (18.0, (0.15, 0.45, 0.95, 0.76)),
+        (22.0, (0.10, 0.75, 0.88, 0.76)),
+        (26.0, (0.20, 0.82, 0.42, 0.76)),
+        (30.0, (0.98, 0.88, 0.22, 0.76)),
+        (34.0, (0.98, 0.48, 0.12, 0.78)),
+        (38.0, (0.90, 0.14, 0.18, 0.80)),
+        (42.0, (0.58, 0.08, 0.42, 0.82)),
+    ], 18.0, 42.0)
+
+    td2_cmap, td2_norm = _make_rgba_cmap([
+        (10.0, (0.62, 0.42, 0.22, 0.76)),
+        (15.0, (0.86, 0.78, 0.45, 0.76)),
+        (18.5, (0.55, 0.85, 0.45, 0.76)),
+        (21.0, (0.12, 0.78, 0.68, 0.78)),
+        (23.0, (0.08, 0.58, 0.95, 0.80)),
+        (25.5, (0.42, 0.22, 0.92, 0.82)),
+    ], 10.0, 25.5)
+
+    conv_cmap, conv_norm = _make_rgba_cmap([
+        (1.0,  (0.15, 0.82, 0.95, 0.00)),
+        (2.5,  (0.15, 0.82, 0.95, 0.52)),
+        (5.0,  (0.15, 0.88, 0.50, 0.78)),
+        (8.5,  (0.98, 0.88, 0.20, 0.88)),
+        (13.0, (0.98, 0.42, 0.12, 0.95)),
+        (18.0, (0.90, 0.22, 0.95, 1.00)),
+    ], 1.0, 18.0)
+
+    graup_cmap, graup_norm = _make_rgba_cmap([
+        (0.25, (0.35, 0.82, 0.98, 0.00)),
+        (0.80, (0.25, 0.78, 0.98, 0.58)),
+        (2.00, (0.15, 0.90, 0.55, 0.82)),
+        (4.50, (0.98, 0.88, 0.20, 0.92)),
+        (8.50, (0.96, 0.24, 0.18, 0.97)),
+        (14.0, (0.92, 0.28, 0.98, 1.00)),
+    ], 0.25, 14.0, gamma=0.65)
+
     with nc.Dataset(files[0]) as d0:
         lats = np.array(d0.variables["XLAT"][0], dtype=np.float32)
         lons = np.array(d0.variables["XLONG"][0], dtype=np.float32)
@@ -175,6 +304,7 @@ def main() -> None:
     cities_out = {c: [] for c in CITIES}
     regions_out = {r: [] for r in REGIONS}
     prev_rain = None
+    rain_f3 = None
     rain_f6 = None
     spinup = 6.0 if args.run_hours >= 12 else 0.0
     v_refd = np.zeros_like(lats)
@@ -202,8 +332,15 @@ def main() -> None:
             t2 = _get_var(ds, ["T2"], z0 + 298.15) - 273.15
             rain_tot = _get_var(ds, ["RAINC"], z0) + _get_var(ds, ["RAINNC"], z0)
             rain_step = np.zeros_like(rain_tot) if prev_rain is None else np.maximum(0.0, rain_tot - prev_rain)
+            if rain_f3 is None and fhr >= 3.0:
+                rain_f3 = rain_tot.copy()
             if rain_f6 is None and fhr >= 6.0:
                 rain_f6 = rain_tot.copy()
+            rain_disp = np.maximum(0.0, rain_tot - rain_f3) if rain_f3 is not None else rain_tot
+            cape = _compute_sbcape(ds, z0)
+            td2 = _compute_td2(ds, t2, z0)
+            conv = _compute_conv10(u10, v10)
+            graup = _compute_graupel_path(ds, z0)
             prev_rain = rain_tot.copy()
             fl = np.maximum(0.0, _get_var(ds, ["IC_FLASHRATE", "ic_flashrate"], z0)) +                  np.maximum(0.0, _get_var(ds, ["CG_FLASHRATE", "cg_flashrate"], z0))
 
@@ -219,6 +356,12 @@ def main() -> None:
         _save_png(lpi,  out_dir / f"lpi_{tag}.png",      lpi_cmap,  lpi_norm,  1.0)
         _save_png(wup,  out_dir / f"wup_{tag}.png",      wup_cmap,  wup_norm,  6.5)
         _save_png(gust, out_dir / f"gust_{tag}.png",     gust_cmap, gust_norm, 22.0)
+        _save_png(rain_disp, out_dir / f"rain_acc_{tag}.png", rain_cmap,  rain_norm,  0.5)
+        _save_png(cape,      out_dir / f"cape_{tag}.png",     cape_cmap,  cape_norm,  300.0, dpi=140)
+        _save_png(t2,        out_dir / f"t2_{tag}.png",       t2_cmap,    t2_norm,    None,  dpi=140)
+        _save_png(td2,       out_dir / f"td2_{tag}.png",      td2_cmap,   td2_norm,   None,  dpi=140)
+        _save_png(conv,      out_dir / f"conv_{tag}.png",     conv_cmap,  conv_norm,  1.0,   dpi=150)
+        _save_png(graup,     out_dir / f"graup_{tag}.png",    graup_cmap, graup_norm, 0.25)
         frames.append({"fhr": fhr, "utc": utc, "tag": tag})
 
         ny, nx = lats.shape
