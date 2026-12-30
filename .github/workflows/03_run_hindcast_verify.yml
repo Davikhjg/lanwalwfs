@@ -24,13 +24,14 @@ on:
         required: true
         default: "30"
       mp_physics:
-        description: "Microfísica (8=Thompson padrão AL, 6=WSM6)"
+        description: "Microfísica (8=Thompson, 6=WSM6, 10=Morrison)"
         type: choice
         required: true
         default: "8"
         options:
           - "8"
           - "6"
+          - "10"
       pbl_physics:
         description: "Camada Limite (2=MYJ, 5=MYNN-EDMF, 11=Shin-Hong, 7=ACM2, 1=YSU)"
         type: choice
@@ -42,6 +43,14 @@ on:
           - "11"
           - "7"
           - "1"
+      icloud_bl:
+        description: "MYNN (PBL=5) nuvem sub-grade na radiação (1=padrão, 0=teste sem resfriamento diurno)"
+        type: choice
+        required: true
+        default: "1"
+        options:
+          - "1"
+          - "0"
       use_noaa_sst:
         description: "Injetar TSM histórica de 5 km da NOAA CRW (D-1 do evento)?"
         type: boolean
@@ -80,7 +89,9 @@ jobs:
             INIT="${{ inputs.event_case }}"
           fi
           echo "init_date=$INIT" >> "$GITHUB_OUTPUT"
-          echo "tag=hindcast-${INIT}-mp${{ inputs.mp_physics }}-pbl${{ inputs.pbl_physics }}" >> "$GITHUB_OUTPUT"
+          IC_SUFFIX=""
+          if [ "${{ inputs.pbl_physics }}" = "5" ] && [ "${{ inputs.icloud_bl }}" = "0" ]; then IC_SUFFIX="-ic0"; fi
+          echo "tag=hindcast-${INIT}-mp${{ inputs.mp_physics }}-pbl${{ inputs.pbl_physics }}${IC_SUFFIX}" >> "$GITHUB_OUTPUT"
           echo "Running hindcast for $INIT (MP=${{ inputs.mp_physics }}, PBL=${{ inputs.pbl_physics }})"
 
       - name: Download pre-baked geo_em files
@@ -115,6 +126,7 @@ jobs:
             --run-hours "${{ inputs.run_hours }}" \
             --mp-physics "${{ inputs.mp_physics }}" \
             --pbl-physics "${{ inputs.pbl_physics }}" \
+            --icloud-bl "${{ inputs.icloud_bl }}" \
             --use-noaa-sst "${{ inputs.use_noaa_sst }}" \
             --out-dir work
           chmod -R a+rwx work

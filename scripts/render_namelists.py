@@ -12,6 +12,7 @@ def main() -> None:
     ap.add_argument("--run-hours", type=int, required=True)
     ap.add_argument("--mp-physics", type=int, default=8)
     ap.add_argument("--pbl-physics", type=int, default=2)
+    ap.add_argument("--icloud-bl", type=int, default=1)
     ap.add_argument("--use-noaa-sst", default="true")
     ap.add_argument("--num-metgrid-levels", type=int, default=34)
     ap.add_argument("--out-dir", required=True)
@@ -31,10 +32,13 @@ def main() -> None:
             " bl_mynn_edmf_mom                    = 1,   1,\n"
             " bl_mynn_cloudmix                    = 1,   1,\n"
             " bl_mynn_tkeadvect                   = .false., .false.,\n"
-            " icloud_bl                           = 1,\n"
+            f" icloud_bl                           = {args.icloud_bl},\n"
         )
+    elif args.pbl_physics == 1:
+        pbl_extra = " ysu_topdown_pblmix                  = 1,\n"
     else:
         pbl_extra = ""
+
     run_days = args.run_hours // 24
     run_hours_mod = args.run_hours % 24
 
