@@ -10,6 +10,8 @@ import subprocess
 import sys
 import time
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 BASE_URLS = [
     "https://data.ecmwf.int/forecasts",
@@ -168,6 +170,16 @@ def main() -> None:
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     session = requests.Session()
+    _retry = Retry(
+        total=6,
+        backoff_factor=1.5,
+        status_forcelist=(429, 500, 502, 503, 504),
+        allowed_methods=("HEAD", "GET"),
+        raise_on_status=False,
+    )
+    _adapter = HTTPAdapter(max_retries=_retry)
+    session.mount("https://", _adapter)
+    session.mount("http://", _adapter)
     if args.init_date.lower() == "latest":
         init, res, base_url = resolve_latest_cycle(session, args.run_hours)
     else:
