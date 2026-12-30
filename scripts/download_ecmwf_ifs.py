@@ -28,10 +28,14 @@ def stream_for_hh(hh: str) -> str:
     return "oper" if hh in ("00", "12") else "scda"
 
 
-def build_url_pairs(ymd: str, hh: str, fhr: int, res: str = "0p1", base_url: str = BASE_URL) -> list[tuple[str, str]]:
+RES_CANDIDATES = ("ifs/0p1", "ifs/0p25", "0p25", "0p4-beta")
+
+
+def build_url_pairs(ymd: str, hh: str, fhr: int, res: str = "ifs/0p1", base_url: str = BASE_URL) -> list[tuple[str, str]]:
     st = stream_for_hh(hh)
-    prefix = f"{base_url}/{ymd}/{hh}z/ifs/{res}/{st}/{ymd}{hh}0000-{fhr}h-{st}-fc"
-    if res == "0p1":
+    sub = res if "/" in res or res in ("0p25", "0p4-beta") else f"ifs/{res}"
+    prefix = f"{base_url}/{ymd}/{hh}z/{sub}/{st}/{ymd}{hh}0000-{fhr}h-{st}-fc"
+    if sub.endswith("0p1"):
         return [(f"{prefix}-sfc.index", f"{prefix}-sfc.grib2"), (f"{prefix}-pl.index", f"{prefix}-pl.grib2")]
     return [(f"{prefix}.index", f"{prefix}.grib2")]
 
@@ -60,7 +64,7 @@ def resolve_latest_cycle(session: requests.Session, run_hours: int) -> tuple[str
 
 def resolve_explicit_cycle(session: requests.Session, init: str, run_hours: int) -> tuple[str, str]:
     ymd, hh = init.split("_")
-    for res in ("0p1", "0p25"):
+    for res in RES_CANDIDATES:
         for base_url in BASE_URLS:
             if _pairs_available(session, build_url_pairs(ymd, hh, run_hours, res, base_url)):
                 print(f"[IFS] Using {res} from {base_url} for cycle {init}", file=sys.stderr)
@@ -148,7 +152,7 @@ def download_fhour(session: requests.Session, ymd: str, hh: str, fhr: int, out_d
                 fh.write(fetch_range(session, grib_url, s, e_end))
             tot_msgs += len(selected)
             tot_ranges += len(ranges)
-    if tot_msgs < 80:
+    if tot_msgs < 50:
         raise RuntimeError(f"Unexpected IFS message count ({tot_msgs}) for f{fhr:03d}")
 
     subprocess.run(
