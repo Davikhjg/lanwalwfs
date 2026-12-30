@@ -53,7 +53,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq cdo libeccodes-tools bzip2
           python3 -m pip install --upgrade pip
-          pip install --no-cache-dir numpy scipy xarray netCDF4 matplotlib requests cfgrib eccodes
+          pip install --no-cache-dir numpy scipy xarray netCDF4 matplotlib requests cfgrib eccodes omfiles s3fs
 
       - name: Cache ICON R3B07 grid & NEB weights
         uses: actions/cache@v4
@@ -93,20 +93,29 @@ jobs:
               rm -f /tmp/icon_cache.tar.gz
             fi
           fi
+          FROM_OM="false"
           if [ "$FROM_CACHE" != "true" ]; then
-            INIT_RESOLVED=$(python3 scripts/download_icon.py \
+            if ! INIT_RESOLVED=$(python3 scripts/download_icon.py \
               --init-date "$REQ_INIT" \
               --run-hours "$RUN_H" \
               --out-dir work/icon \
-              --cache-dir work/icon_cache)
+              --cache-dir work/icon_cache); then
+              echo "[ICON] Não encontrado no DWD/SourceCoop v1; usando arquivo histórico Open-Meteo S3 (2023-2026)..."
+              INIT_RESOLVED=$(python3 scripts/download_icon_openmeteo.py \
+                --init-date "$REQ_INIT" \
+                --run-hours "$RUN_H" \
+                --out-dir work)
+              FROM_OM="true"
+            fi
           fi
           echo "init_date=$INIT_RESOLVED" >> "$GITHUB_OUTPUT"
           echo "from_cache=$FROM_CACHE" >> "$GITHUB_OUTPUT"
+          echo "from_om=$FROM_OM" >> "$GITHUB_OUTPUT"
           echo "Resolved ICON cycle: $INIT_RESOLVED (from_cache=$FROM_CACHE)"
           ls -lh work/icon
 
       - name: Auto-archive ICON NEB 0.125° GRIB2 to icon-metem-cache Release
-        if: ${{ steps.icon.outputs.from_cache != 'true' }}
+        if: ${{ steps.icon.outputs.from_cache != 'true' && steps.icon.outputs.from_om != 'true' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -165,8 +174,12 @@ jobs:
               export LD_LIBRARY_PATH="$LIBS:${LD_LIBRARY_PATH:-}"
               ulimit -s unlimited
               cd /work
-              /home/wrfuser/WPS/link_grib.csh icon/icon.*.grib2
-              /home/wrfuser/WPS/ungrib/src/ungrib.exe
+              if ls FILE:* >/dev/null 2>&1; then
+                echo "[WPS] Usando arquivos intermediários FILE:* gerados do Open-Meteo S3 (pulando ungrib)"
+              else
+                /home/wrfuser/WPS/link_grib.csh icon/icon.*.grib2
+                /home/wrfuser/WPS/ungrib/src/ungrib.exe
+              fi
               mkdir -p metgrid && ln -sf /home/wrfuser/WPS/metgrid/METGRID.TBL.ARW metgrid/METGRID.TBL
               mpirun -n 4 -ppn 4 /home/wrfuser/WPS/metgrid/src/metgrid.exe
               ln -sf /home/wrfuser/WRF/run/RRTMG_* .
