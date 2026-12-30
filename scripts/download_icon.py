@@ -11,7 +11,11 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-BASE = "https://opendata.dwd.de/weather/nwp/v1/m/icon"
+BASES = [
+    "https://opendata.dwd.de/weather/nwp/v1/m/icon",
+    "https://s3.us-west-2.amazonaws.com/us-west-2.opendata.source.coop/bkr/icon/icon",
+]
+BASE = BASES[0]
 GRID_XML_URL = "http://icon-downloads.mpimet.mpg.de/dwd_grids.xml"
 UA = {"User-Agent": "Alagoas-WRF-ICON/1.0"}
 
@@ -44,7 +48,7 @@ yinc     = 0.125
 """
 
 
-def _http_get(url: str, dest: Path, retries: int = 4) -> None:
+def _http_get(url: str, dest: Path, retries: int = 6) -> None:
     last_err = None
     for attempt in range(1, retries + 1):
         try:
@@ -74,19 +78,29 @@ def _run_token(dt: datetime) -> str:
     return dt.strftime("%Y-%m-%dT%H%%3A00")
 
 
-def resolve_cycle(init_arg: str, run_hours: int) -> datetime:
+def _cycle_available(base_url: str, dt: datetime, run_hours: int) -> bool:
+    rtok = _run_token(dt)
+    p_sfc = f"{base_url}/p/T_2M/r/{rtok}/s/PT{run_hours:03d}H00M.grib2"
+    p_pl  = f"{base_url}/p/T/lvt1/100/lv1/50000/r/{rtok}/s/PT{run_hours:03d}H00M.grib2"
+    return _url_exists(p_sfc) and _url_exists(p_pl)
+
+
+def resolve_cycle(init_arg: str, run_hours: int) -> tuple[datetime, str]:
     if init_arg.lower() != "latest":
-        return datetime.strptime(init_arg, "%Y%m%d_%H").replace(tzinfo=timezone.utc)
+        dt = datetime.strptime(init_arg, "%Y%m%d_%H").replace(tzinfo=timezone.utc)
+        for base_url in BASES:
+            if _cycle_available(base_url, dt, run_hours):
+                return dt, base_url
+        raise RuntimeError(f"ICON cycle {init_arg} (f{run_hours:03d}) not found on DWD or Source Coop archive.")
     now = datetime.now(timezone.utc)
     base_h = (now.hour // 12) * 12
     cand = now.replace(hour=base_h, minute=0, second=0, microsecond=0)
     for _ in range(4):
-        rtok = _run_token(cand)
-        probe = f"{BASE}/p/T_2M/r/{rtok}/s/PT{run_hours:03d}H00M.grib2"
-        if _url_exists(probe):
-            return cand
+        for base_url in BASES:
+            if _cycle_available(base_url, cand, run_hours):
+                return cand, base_url
         cand -= timedelta(hours=12)
-    raise RuntimeError("No complete ICON 00Z/12Z cycle found on opendata.dwd.de")
+    raise RuntimeError("No complete ICON 00Z/12Z cycle found on opendata.dwd.de or Source Coop archive.")
 
 
 def _find_grid_url() -> str:
@@ -210,12 +224,12 @@ def main() -> None:
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    dt0 = resolve_cycle(args.init_date, args.run_hours)
+    dt0, base = resolve_cycle(args.init_date, args.run_hours)
     init_str = dt0.strftime("%Y%m%d_%H")
     rtok = _run_token(dt0)
-    print(f"[ICON] Resolved cycle {init_str} UTC", file=sys.stderr)
+    print(f"[ICON] Resolved cycle {init_str} UTC from {base}", file=sys.stderr)
 
-    sample_url = f"{BASE}/p/T_2M/r/{rtok}/s/PT000H00M.grib2"
+    sample_url = f"{base}/p/T_2M/r/{rtok}/s/PT000H00M.grib2"
     target_txt, grid_nc, weights_nc = ensure_weights(Path(args.cache_dir), sample_url)
 
     steps = list(range(0, args.run_hours + 1, 3))
@@ -226,19 +240,19 @@ def main() -> None:
         st = f"PT{fhr:03d}H00M.grib2"
         for pv in PVARS:
             for lev in PLEVS:
-                tasks.append((idx, f"{BASE}/p/{pv}/lvt1/100/lv1/{lev}/r/{rtok}/s/{st}", "fi" if pv == "FI" else "std", None))
+                tasks.append((idx, f"{base}/p/{pv}/lvt1/100/lv1/{lev}/r/{rtok}/s/{st}", "fi" if pv == "FI" else "std", None))
                 idx += 1
         for sv in SFC_VARS:
-            tasks.append((idx, f"{BASE}/p/{sv}/r/{rtok}/s/{st}", "std", None))
+            tasks.append((idx, f"{base}/p/{sv}/r/{rtok}/s/{st}", "std", None))
             idx += 1
         for iv in INV_VARS:
-            tasks.append((idx, f"{BASE}/p/{iv}/r/{rtok}/s/PT000H00M.grib2", "fr_land" if iv == "FR_LAND" else "inv", fhr))
+            tasks.append((idx, f"{base}/p/{iv}/r/{rtok}/s/PT000H00M.grib2", "fr_land" if iv == "FR_LAND" else "inv", fhr))
             idx += 1
         for lv_m, tc, bc in SOIL_T:
-            tasks.append((idx, f"{BASE}/p/T_SO/lvt1/106/lv1/{lv_m}/r/{rtok}/s/{st}", "t_so", (tc, bc)))
+            tasks.append((idx, f"{base}/p/T_SO/lvt1/106/lv1/{lv_m}/r/{rtok}/s/{st}", "t_so", (tc, bc)))
             idx += 1
         for lv_m, tc, bc, thick in SOIL_W:
-            tasks.append((idx, f"{BASE}/p/W_SO/lvt1/106/lv1/{lv_m}/r/{rtok}/s/{st}", "w_so", (tc, bc, thick)))
+            tasks.append((idx, f"{base}/p/W_SO/lvt1/106/lv1/{lv_m}/r/{rtok}/s/{st}", "w_so", (tc, bc, thick)))
             idx += 1
 
         step_file = out_dir / f"icon.f{fhr:03d}.grib2"
