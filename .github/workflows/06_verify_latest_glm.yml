@@ -1,10 +1,10 @@
-name: 06 - Verify Latest Forecast (Multi-Sensor Fase 1)
+name: 06 - Verify Latest Forecast (Multi-Sensor Fase 1+2 + Histórico)
 
 on:
   workflow_dispatch:
     inputs:
       member:
-        description: "Release do membro para auditar (GLM + CPTEC MERGE + METAR)"
+        description: "Release do membro para auditar (GLM + ABI B13 + MERGE + METAR)"
         type: choice
         required: true
         default: "all"
@@ -41,7 +41,7 @@ permissions:
 jobs:
   verify-glm:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -52,19 +52,23 @@ jobs:
           python3 -m pip install --upgrade pip
           pip install numpy scipy requests xarray netcdf4 cfgrib matplotlib
 
-      - name: Verify selected member(s) against GLM + CPTEC MERGE + METAR
+      - name: Verify selected member(s) & update cumulative audit history
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TARGET_MEMBER: ${{ inputs.member || 'all' }}
           TARGET_REGIME: ${{ inputs.regime || 'auto' }}
           TARGET_COUPLED: ${{ inputs.coupled || 'auto' }}
         run: |
+          mkdir -p history
+          gh release download "audit-history" -p "audit_history.jsonl" -D history 2>/dev/null || touch history/audit_history.jsonl
+
           if [ "$TARGET_MEMBER" = "all" ]; then
             MEMBERS="latest-ifs latest-icon latest"
           else
             MEMBERS="$TARGET_MEMBER"
           fi
 
+          UPDATED_HIST=0
           for MEMBER in $MEMBERS; do
             echo "===================================================="
             echo "Auditando release: $MEMBER"
@@ -105,16 +109,30 @@ jobs:
               --regime "$TARGET_REGIME" \
               --coupled "$TARGET_COUPLED"
 
-            cat work/out/hindcast_scorecard.json
-
             SHORT="${MEMBER#latest-}"
             [ "$SHORT" = "latest" ] && SHORT="gfs"
+
+            python3 scripts/aggregate_audit_history.py \
+              --history-jsonl history/audit_history.jsonl \
+              --scorecard work/out/hindcast_scorecard.json \
+              --member "$SHORT" \
+              --out-state history/calibration_state.json
+            UPDATED_HIST=1
+
             TAG="verify-${INIT_DATE}-${SHORT}"
-            TITLE="Verify ${SHORT^^} ${INIT_DATE} (GLM + MERGE + METAR)"
-            NOTES="Auditoria multi-sensor Fase 1 (MP=${MP}, PBL=${PBL}, ${RUN_HOURS}h) a partir de ${MEMBER}."
+            TITLE="Verify ${SHORT^^} ${INIT_DATE} (Multi-Sensor)"
+            NOTES="Auditoria multi-sensor (MP=${MP}, PBL=${PBL}, ${RUN_HOURS}h) a partir de ${MEMBER}."
 
             gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TITLE" --notes "$NOTES"
             gh release upload "$TAG" work/out/verify_wrf_vs_glm.png work/out/hindcast_scorecard.json --clobber
             gh release upload "$MEMBER" work/out/verify_wrf_vs_glm.png work/out/hindcast_scorecard.json --clobber
             echo "[OK] Publicado em $TAG e $MEMBER!"
           done
+
+          if [ "$UPDATED_HIST" -eq 1 ]; then
+            gh release view "audit-history" >/dev/null 2>&1 || gh release create "audit-history" \
+              --title "Alagoas WRF — Histórico Cumulativo & Estado de Calibração" \
+              --notes "Banco contínuo de auditorias multi-sensor e travas automáticas de calibração (N>=10 / N>=30)."
+            gh release upload "audit-history" history/audit_history.jsonl history/calibration_state.json --clobber
+            echo "[OK] Histórico cumulativo e calibration_state.json atualizados em audit-history!"
+          fi
