@@ -73,14 +73,61 @@ jobs:
       - name: Resolve cycle and download/regrid DWD ICON 13km (NEB 0.125°)
         id: icon
         run: |
-          INIT_RESOLVED=$(python3 scripts/download_icon.py \
-            --init-date "${{ inputs.init_date || 'latest' }}" \
-            --run-hours "${{ inputs.run_hours || '30' }}" \
-            --out-dir work/icon \
-            --cache-dir work/icon_cache)
+          REQ_INIT="${{ inputs.init_date || 'latest' }}"
+          RUN_H="${{ inputs.run_hours || '30' }}"
+          NEED_FILES=$((RUN_H / 3 + 1))
+          FROM_CACHE="false"
+          if [ "$REQ_INIT" != "latest" ]; then
+            CACHE_URL="https://github.com/${{ github.repository }}/releases/download/icon-metem-cache/icon_neb_${REQ_INIT}.tar.gz"
+            if curl -fsSL -o /tmp/icon_cache.tar.gz "$CACHE_URL" 2>/dev/null; then
+              tar -xzf /tmp/icon_cache.tar.gz -C work/icon
+              N_FILES=$(ls -1 work/icon/icon.*.grib2 2>/dev/null | wc -l)
+              if [ "$N_FILES" -ge "$NEED_FILES" ]; then
+                INIT_RESOLVED="$REQ_INIT"
+                FROM_CACHE="true"
+                echo "[ICON-CACHE] Restaurado ${REQ_INIT} do auto-arquivo (${N_FILES} arquivos GRIB2 NEB 0.125°)"
+              else
+                echo "[ICON-CACHE] Pacote salvo tem só ${N_FILES}/${NEED_FILES} passos; baixando do DWD..."
+                rm -f work/icon/icon.*.grib2
+              fi
+              rm -f /tmp/icon_cache.tar.gz
+            fi
+          fi
+          if [ "$FROM_CACHE" != "true" ]; then
+            INIT_RESOLVED=$(python3 scripts/download_icon.py \
+              --init-date "$REQ_INIT" \
+              --run-hours "$RUN_H" \
+              --out-dir work/icon \
+              --cache-dir work/icon_cache)
+          fi
           echo "init_date=$INIT_RESOLVED" >> "$GITHUB_OUTPUT"
-          echo "Resolved ICON cycle: $INIT_RESOLVED"
+          echo "from_cache=$FROM_CACHE" >> "$GITHUB_OUTPUT"
+          echo "Resolved ICON cycle: $INIT_RESOLVED (from_cache=$FROM_CACHE)"
           ls -lh work/icon
+
+      - name: Auto-archive ICON NEB 0.125° GRIB2 to icon-metem-cache Release
+        if: ${{ steps.icon.outputs.from_cache != 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          INIT="${{ steps.icon.outputs.init_date }}"
+          ARCHIVE="/tmp/icon_neb_${INIT}.tar.gz"
+          tar -czf "$ARCHIVE" -C work/icon .
+          NEW_SIZE=$(stat -c%s "$ARCHIVE")
+          echo "[ICON-CACHE] Pacote ${ARCHIVE}: $((NEW_SIZE / 1024 / 1024)) MB"
+          gh release view icon-metem-cache >/dev/null 2>&1 || \
+            gh release create icon-metem-cache \
+              --title "Archive: DWD ICON NEB 0.125° GRIB2 Cache" \
+              --notes "Auto-archived regridded NEB 0.125 deg ICON GRIB2 bundles for future WRF physics hindcasts." || true
+          OLD_SIZE=$(gh release view icon-metem-cache --json assets -q ".assets[] | select(.name==\"icon_neb_${INIT}.tar.gz\") | .size" 2>/dev/null || echo 0)
+          OLD_SIZE="${OLD_SIZE:-0}"
+          if [ "$NEW_SIZE" -gt "$OLD_SIZE" ]; then
+            gh release upload icon-metem-cache "$ARCHIVE" --clobber || echo "[WARN] Falha ao subir auto-arquivo (seguindo previsão normalmente)"
+            echo "[ICON-CACHE] Salvo icon_neb_${INIT}.tar.gz no Release icon-metem-cache"
+          else
+            echo "[ICON-CACHE] Já existe pacote igual/maior (${OLD_SIZE} B >= ${NEW_SIZE} B); mantendo o existente."
+          fi
+          rm -f "$ARCHIVE"
 
       - name: Fetch NOAA CRW 5km SST and build WPS Intermediate SST_CRW
         if: ${{ github.event_name == 'schedule' || inputs.use_noaa_sst }}
