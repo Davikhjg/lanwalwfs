@@ -259,9 +259,13 @@ def _compute_env_suite(ds, u10, v10, z0):
         te_mid = np.where(mid_mask, theta_e, np.nan)
         te_min = np.nanmin(te_mid, axis=0)
         dthetae = np.nan_to_num(np.maximum(0.0, theta_e[0] - te_min), nan=0.0)
-        return shear_03, shear_06, pwat, dthetae
+        k500 = np.argmin(np.abs(pres - 50000.0), axis=0)[None, :, :]
+        k850 = np.argmin(np.abs(pres - 85000.0), axis=0)[None, :, :]
+        t500 = np.take_along_axis(tk, k500, axis=0)[0] - 273.15
+        t850 = np.take_along_axis(tk, k850, axis=0)[0] - 273.15
+        return shear_03, shear_06, pwat, dthetae, t500, t850
     except Exception:
-        return z0.copy(), z0.copy(), z0.copy(), z0.copy()
+        return z0.copy(), z0.copy(), z0.copy(), z0.copy(), z0.copy() - 6.0, z0.copy() + 18.0
 
 def main() -> None:
     ap = argparse.ArgumentParser()
@@ -354,14 +358,19 @@ def main() -> None:
     ], 10.0, 220.0)
 
     t2_cmap, t2_norm = _make_rgba_cmap([
-        (18.0, (0.15, 0.45, 0.95, 0.76)),
-        (22.0, (0.10, 0.75, 0.88, 0.76)),
-        (26.0, (0.20, 0.82, 0.42, 0.76)),
-        (30.0, (0.98, 0.88, 0.22, 0.76)),
-        (34.0, (0.98, 0.48, 0.12, 0.78)),
-        (38.0, (0.90, 0.14, 0.18, 0.80)),
-        (42.0, (0.58, 0.08, 0.42, 0.82)),
-    ], 18.0, 42.0)
+        (18.0, (0.12, 0.25, 0.69, 0.80)),
+        (20.0, (0.01, 0.52, 0.78, 0.80)),
+        (22.0, (0.02, 0.71, 0.83, 0.80)),
+        (24.0, (0.08, 0.72, 0.65, 0.80)),
+        (26.0, (0.13, 0.77, 0.37, 0.80)),
+        (28.0, (0.52, 0.80, 0.09, 0.82)),
+        (30.0, (0.98, 0.80, 0.08, 0.85)),
+        (32.0, (0.96, 0.62, 0.04, 0.88)),
+        (34.0, (0.98, 0.45, 0.09, 0.90)),
+        (36.0, (0.86, 0.15, 0.15, 0.93)),
+        (38.0, (0.60, 0.11, 0.11, 0.96)),
+        (40.0, (0.58, 0.20, 0.92, 0.98)),
+    ], 18.0, 40.0)
 
     td2_cmap, td2_norm = _make_rgba_cmap([
         (10.0, (0.62, 0.42, 0.22, 0.76)),
@@ -426,6 +435,24 @@ def main() -> None:
         (25.0, (0.94, 0.27, 0.27, 0.93)),
         (32.0, (0.85, 0.27, 0.94, 1.00)),
     ], 10.0, 32.0)
+
+    t500_cmap, t500_norm = _make_rgba_cmap([
+        (-12.0, (0.58, 0.20, 0.92, 0.92)),
+        (-10.0, (0.23, 0.51, 0.96, 0.88)),
+        (-8.0,  (0.02, 0.71, 0.83, 0.82)),
+        (-6.0,  (0.13, 0.77, 0.37, 0.75)),
+        (-4.0,  (0.98, 0.80, 0.08, 0.75)),
+        (-2.0,  (0.98, 0.45, 0.09, 0.80)),
+    ], -12.0, -2.0)
+
+    t850_cmap, t850_norm = _make_rgba_cmap([
+        (10.0, (0.15, 0.39, 0.92, 0.80)),
+        (14.0, (0.02, 0.71, 0.83, 0.80)),
+        (17.0, (0.13, 0.77, 0.37, 0.80)),
+        (20.0, (0.98, 0.80, 0.08, 0.83)),
+        (23.0, (0.98, 0.45, 0.09, 0.88)),
+        (26.0, (0.86, 0.15, 0.15, 0.92)),
+    ], 10.0, 26.0)
 
     with nc.Dataset(files[0]) as d0:
         lats = np.array(d0.variables["XLAT"][0], dtype=np.float32)
@@ -518,6 +545,8 @@ def main() -> None:
         _save_png(shear_06,  out_dir / f"shear_06_{tag}.png", shear_cmap,  shear_norm,  15.0, dpi=130)
         _save_png(pwat,      out_dir / f"pwat_{tag}.png",     pwat_cmap,   pwat_norm,   None, dpi=130)
         _save_png(dthetae,   out_dir / f"dthetae_{tag}.png",  dte_cmap,    dte_norm,    10.0, dpi=130)
+        _save_png(t500,      out_dir / f"t500_{tag}.png",     t500_cmap,   t500_norm,   None, dpi=120)
+        _save_png(t850,      out_dir / f"t850_{tag}.png",     t850_cmap,   t850_norm,   None, dpi=120)
         frames.append({"fhr": fhr, "utc": utc, "tag": tag})
 
         ny, nx = lats.shape
