@@ -100,7 +100,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p work/gfs work/out
-          gh release download static-geog-v1 -p "geo_em.d0*.nc" -D work
+          curl -fsSL --retry 4 --retry-delay 3 -o work/geo_em.d01.nc "https://github.com/${{ github.repository }}/releases/download/static-geog-v1/geo_em.d01.nc"
+          curl -fsSL --retry 4 --retry-delay 3 -o work/geo_em.d02.nc "https://github.com/${{ github.repository }}/releases/download/static-geog-v1/geo_em.d02.nc"
 
       - name: Download historical pre-event GFS 0.25° from AWS S3
         run: |
@@ -202,4 +203,9 @@ jobs:
             gh release create "$TAG" \
               --title "Hindcast ${{ steps.cfg.outputs.init_date }} (MP=${{ inputs.mp_physics }}, PBL=${{ inputs.pbl_physics }})" \
               --notes "Retrospective WRF 3km hindcast verified against real GOES-16/19 GLM flashes."
-          gh release upload "$TAG" work/out/* --clobber
+          tar -czf work/layers_bundle.tar.gz -C work/out --exclude="summary.json" --exclude="hindcast_scorecard.json" --exclude="verify_grids.npz" --exclude="hindcast_*.png" .
+          FILES=(work/layers_bundle.tar.gz)
+          for f in work/out/summary.json work/out/hindcast_scorecard.json work/out/verify_grids.npz work/out/hindcast_*.png; do
+            [[ -f "$f" ]] && FILES+=("$f")
+          done
+          gh release upload "$TAG" "${FILES[@]}" --clobber
