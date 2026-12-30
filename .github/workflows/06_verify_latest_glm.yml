@@ -1,10 +1,10 @@
-name: 06 - Verify Latest Forecast vs GOES GLM (2 min)
+name: 06 - Verify Latest Forecast (Multi-Sensor Fase 1)
 
 on:
   workflow_dispatch:
     inputs:
       member:
-        description: "Release do membro para auditar contra o GOES-19 GLM"
+        description: "Release do membro para auditar (GLM + CPTEC MERGE + METAR)"
         type: choice
         required: true
         default: "all"
@@ -13,6 +13,27 @@ on:
           - "latest-icon"
           - "latest-ifs"
           - "latest"
+      regime:
+        description: "Regime sinótico de Alagoas (auto ou override manual)"
+        type: choice
+        required: false
+        default: "auto"
+        options:
+          - "auto"
+          - "VCAN_CAN"
+          - "SISTEMA_FRONTAL"
+          - "POA_DOL"
+          - "ZCIT_VCMN"
+          - "SECO_ALISIOS"
+      coupled:
+        description: "Acoplamento multissistema (ex.: VCAN + Frente Fria)"
+        type: choice
+        required: false
+        default: "auto"
+        options:
+          - "auto"
+          - "true"
+          - "false"
 
 permissions:
   contents: write
@@ -20,19 +41,23 @@ permissions:
 jobs:
   verify-glm:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install lightweight Python dependencies
+      - name: Install ecCodes and Python verification dependencies
         run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libeccodes0
           python3 -m pip install --upgrade pip
-          pip install numpy requests xarray netcdf4 matplotlib
+          pip install numpy scipy requests xarray netcdf4 cfgrib matplotlib
 
-      - name: Verify selected member(s) against GOES-19 GLM
+      - name: Verify selected member(s) against GLM + CPTEC MERGE + METAR
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TARGET_MEMBER: ${{ inputs.member || 'all' }}
+          TARGET_REGIME: ${{ inputs.regime || 'auto' }}
+          TARGET_COUPLED: ${{ inputs.coupled || 'auto' }}
         run: |
           if [ "$TARGET_MEMBER" = "all" ]; then
             MEMBERS="latest-ifs latest-icon latest"
@@ -71,15 +96,22 @@ jobs:
             fi
 
             IFS=":" read -r _ INIT_DATE RUN_HOURS MP PBL <<< "$READY"
-            python3 scripts/verify_hindcast_glm.py               --grids-npz work/verify_grids.npz               --out-dir work/out               --init-date "$INIT_DATE"               --run-hours "$RUN_HOURS"
+            python3 scripts/verify_hindcast_glm.py \
+              --grids-npz work/verify_grids.npz \
+              --summary-json work/summary.json \
+              --out-dir work/out \
+              --init-date "$INIT_DATE" \
+              --run-hours "$RUN_HOURS" \
+              --regime "$TARGET_REGIME" \
+              --coupled "$TARGET_COUPLED"
 
             cat work/out/hindcast_scorecard.json
 
             SHORT="${MEMBER#latest-}"
             [ "$SHORT" = "latest" ] && SHORT="gfs"
             TAG="verify-${INIT_DATE}-${SHORT}"
-            TITLE="Verify ${SHORT^^} ${INIT_DATE} vs GOES-19 GLM"
-            NOTES="Auditoria automática pós-evento (MP=${MP}, PBL=${PBL}, ${RUN_HOURS}h) a partir de ${MEMBER}."
+            TITLE="Verify ${SHORT^^} ${INIT_DATE} (GLM + MERGE + METAR)"
+            NOTES="Auditoria multi-sensor Fase 1 (MP=${MP}, PBL=${PBL}, ${RUN_HOURS}h) a partir de ${MEMBER}."
 
             gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TITLE" --notes "$NOTES"
             gh release upload "$TAG" work/out/verify_wrf_vs_glm.png work/out/hindcast_scorecard.json --clobber

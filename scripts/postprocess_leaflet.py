@@ -310,6 +310,8 @@ def main() -> None:
     v_refd = np.zeros_like(lats)
     v_wup = np.zeros_like(lats)
     v_lpi = np.zeros_like(lats)
+    v_lpi_day = np.zeros_like(lats)
+    v_lpi_night = np.zeros_like(lats)
     v_gust = np.zeros_like(lats)
     v_fl = np.zeros_like(lats)
 
@@ -348,6 +350,10 @@ def main() -> None:
                 v_refd = np.maximum(v_refd, refd)
                 v_wup = np.maximum(v_wup, wup)
                 v_lpi = np.maximum(v_lpi, lpi)
+                if dt_f.hour in (15, 16, 17, 18, 19, 20):
+                    v_lpi_day = np.maximum(v_lpi_day, lpi)
+                elif dt_f.hour in (0, 1, 2, 3, 4, 5, 6, 7, 8):
+                    v_lpi_night = np.maximum(v_lpi_night, lpi)
                 v_gust = np.maximum(v_gust, gust)
                 v_fl = np.maximum(v_fl, fl * 60.0)
 
@@ -378,6 +384,9 @@ def main() -> None:
                 "gust_kmh":     round(float(np.max(gust[i0:i1, j0:j1])), 1),
                 "rain_1h_mm":   round(float(rain_step[ci, cj]), 1),
                 "t2_c":         round(float(t2[ci, cj]), 1),
+                "td2_c":        round(float(td2[ci, cj]), 1),
+                "wspd10_kmh":   round(float(np.hypot(u10[ci, cj], v10[ci, cj]) * 3.6), 1),
+                "wdir10_deg":   round(float((np.degrees(np.arctan2(-u10[ci, cj], -v10[ci, cj])) + 360.0) % 360.0), 0),
             })
 
         for rname, m in reg_masks.items():
@@ -403,6 +412,7 @@ def main() -> None:
         out_dir / "verify_grids.npz",
         xlat=lats, xlong=lons,
         max_refd=v_refd, max_wup=v_wup, max_lpi=v_lpi,
+        max_lpi_day=v_lpi_day, max_lpi_night=v_lpi_night,
         max_gust=v_gust, max_flash_min=v_fl, total_rain=rain_acc,
     )
     summary = {
