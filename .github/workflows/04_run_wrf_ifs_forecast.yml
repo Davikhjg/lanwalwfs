@@ -53,14 +53,15 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq libeccodes-tools
           python3 -m pip install --upgrade pip
-          pip install --no-cache-dir numpy scipy xarray netCDF4 matplotlib requests
+          pip install --no-cache-dir numpy scipy xarray netCDF4 matplotlib requests cfgrib eccodes
 
       - name: Prepare workspace and download pre-baked geo_em files
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p work/ifs work/out
-          gh release download static-geog-v1 -p "geo_em.d0*.nc" -D work
+          curl -fsSL --retry 4 --retry-delay 3 -o work/geo_em.d01.nc "https://github.com/${{ github.repository }}/releases/download/static-geog-v1/geo_em.d01.nc"
+          curl -fsSL --retry 4 --retry-delay 3 -o work/geo_em.d02.nc "https://github.com/${{ github.repository }}/releases/download/static-geog-v1/geo_em.d02.nc"
           ls -lh work/geo_em.d0*.nc
 
       - name: Resolve cycle and download ECMWF IFS 0.1° (~9km) Open Data
@@ -161,7 +162,8 @@ jobs:
               --work-dir work \
               --out-dir work/out \
               --init-date "${{ steps.ifs.outputs.init_date }}" \
-              --run-hours "${{ inputs.run_hours || '30' }}"
+              --run-hours "${{ inputs.run_hours || '30' }}" \
+            --summary-json work/out/summary.json
             cat work/out/hindcast_scorecard.json
           fi
           ls -lh work/out

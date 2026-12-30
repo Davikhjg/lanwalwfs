@@ -53,7 +53,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p work/gfs work/out
-          gh release download static-geog-v1 -p "geo_em.d0*.nc" -D work
+          curl -fsSL --retry 4 --retry-delay 3 -o work/geo_em.d01.nc "https://github.com/${{ github.repository }}/releases/download/static-geog-v1/geo_em.d01.nc"
+          curl -fsSL --retry 4 --retry-delay 3 -o work/geo_em.d02.nc "https://github.com/${{ github.repository }}/releases/download/static-geog-v1/geo_em.d02.nc"
           ls -lh work/geo_em.d0*.nc
 
       - name: Resolve cycle and download GFS 0.25° via AWS S3 byte-range (.idx)

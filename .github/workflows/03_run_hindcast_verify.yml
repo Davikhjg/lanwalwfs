@@ -191,7 +191,8 @@ jobs:
             --work-dir work \
             --out-dir work/out \
             --init-date "${{ steps.cfg.outputs.init_date }}" \
-            --run-hours "${{ inputs.run_hours }}"
+            --run-hours "${{ inputs.run_hours }}" \
+            --summary-json work/out/summary.json
           cat work/out/hindcast_scorecard.json
 
       - name: Publish Hindcast + GLM Verification to dedicated Release tag
@@ -203,9 +204,9 @@ jobs:
             gh release create "$TAG" \
               --title "Hindcast ${{ steps.cfg.outputs.init_date }} (MP=${{ inputs.mp_physics }}, PBL=${{ inputs.pbl_physics }})" \
               --notes "Retrospective WRF 3km hindcast verified against real GOES-16/19 GLM flashes."
-          tar -czf work/layers_bundle.tar.gz -C work/out --exclude="summary.json" --exclude="hindcast_scorecard.json" --exclude="verify_grids.npz" --exclude="hindcast_*.png" .
+          tar -czf work/layers_bundle.tar.gz -C work/out --exclude="summary.json" --exclude="hindcast_scorecard.json" --exclude="verify_grids.npz" --exclude="hindcast_*.png" --exclude="verify_wrf_vs_glm.png" .
           FILES=(work/layers_bundle.tar.gz)
-          for f in work/out/summary.json work/out/hindcast_scorecard.json work/out/verify_grids.npz work/out/hindcast_*.png; do
+          for f in work/out/summary.json work/out/hindcast_scorecard.json work/out/verify_grids.npz work/out/hindcast_*.png work/out/verify_wrf_vs_glm.png; do
             [[ -f "$f" ]] && FILES+=("$f")
           done
           gh release upload "$TAG" "${FILES[@]}" --clobber

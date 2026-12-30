@@ -549,7 +549,7 @@ def fetch_metar_chain_batch(
             date_iso = (t_end + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
             awc_url = (
                 f"https://aviationweather.gov/api/data/metar?"
-                f"ids={','.join(missing)}&date={date_iso}&hours=28&format=json"
+                f"ids={','.join(missing)}&date={date_iso}&hours={max(28, int((t_end - t_start).total_seconds() // 3600) + 4)}&format=json"
             )
             r = requests.get(awc_url, timeout=25, headers={"User-Agent": UA})
             if r.status_code == 200 and r.text.strip().startswith("["):

@@ -53,7 +53,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq cdo libeccodes-tools bzip2
           python3 -m pip install --upgrade pip
-          pip install --no-cache-dir numpy scipy xarray netCDF4 matplotlib requests
+          pip install --no-cache-dir numpy scipy xarray netCDF4 matplotlib requests cfgrib eccodes
 
       - name: Cache ICON R3B07 grid & NEB weights
         uses: actions/cache@v4
@@ -66,7 +66,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p work/icon work/out
-          gh release download static-geog-v1 -p "geo_em.d0*.nc" -D work
+          curl -fsSL --retry 4 --retry-delay 3 -o work/geo_em.d01.nc "https://github.com/${{ github.repository }}/releases/download/static-geog-v1/geo_em.d01.nc"
+          curl -fsSL --retry 4 --retry-delay 3 -o work/geo_em.d02.nc "https://github.com/${{ github.repository }}/releases/download/static-geog-v1/geo_em.d02.nc"
           ls -lh work/geo_em.d0*.nc
 
       - name: Resolve cycle and download/regrid DWD ICON 13km (NEB 0.125°)
@@ -168,7 +169,8 @@ jobs:
               --work-dir work \
               --out-dir work/out \
               --init-date "${{ steps.icon.outputs.init_date }}" \
-              --run-hours "${{ inputs.run_hours || '30' }}"
+              --run-hours "${{ inputs.run_hours || '30' }}" \
+            --summary-json work/out/summary.json
             cat work/out/hindcast_scorecard.json
           fi
           ls -lh work/out

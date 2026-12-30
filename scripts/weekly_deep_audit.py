@@ -29,8 +29,8 @@ IGRA_STATIONS = {
 def fetch_igra_last_days(station_id: str, days: int = 7) -> list[dict]:
     now = datetime.now(timezone.utc)
     cutoff = now - timedelta(days=days + 1)
-    years = sorted({now.year, cutoff.year}, reverse=True)
-    raw = None
+    years = sorted({now.year, cutoff.year})
+    lines = []
     for yr in years:
         url = (
             f"https://www.ncei.noaa.gov/data/integrated-global-radiosonde-archive/"
@@ -39,15 +39,12 @@ def fetch_igra_last_days(station_id: str, days: int = 7) -> list[dict]:
         try:
             r = requests.get(url, timeout=30, headers={"User-Agent": UA})
             if r.status_code == 200 and len(r.content) > 500:
-                raw = r.content
-                break
+                zf = zipfile.ZipFile(io.BytesIO(r.content))
+                lines.extend(zf.read(zf.namelist()[0]).decode("utf-8", errors="replace").splitlines())
         except Exception:
             continue
-    if raw is None:
+    if not lines:
         return []
-
-    zf = zipfile.ZipFile(io.BytesIO(raw))
-    lines = zf.read(zf.namelist()[0]).decode("utf-8", errors="replace").splitlines()
 
     soundings = []
     cur = None
