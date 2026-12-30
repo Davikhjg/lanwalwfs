@@ -1,0 +1,52 @@
+name: 07 - Weekly Deep Audit (+6d IGRA Radiosondes & Regime Synthesis)
+
+on:
+  schedule:
+    # Todo domingo às 08:00 BRT (11:00 UTC)
+    - cron: "0 11 * * 0"
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "Janela em dias para auditoria semanal (padrão 7)"
+        type: string
+        required: false
+        default: "7"
+
+permissions:
+  contents: write
+
+jobs:
+  weekly-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install lightweight Python dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install numpy requests
+
+      - name: Run Weekly Deep Audit (IGRA v2 Natal/Noronha + History Synthesis)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DAYS: ${{ inputs.days || '7' }}
+        run: |
+          mkdir -p weekly_out
+          gh release download "audit-history" -p "audit_history.jsonl" -D weekly_out 2>/dev/null || touch weekly_out/audit_history.jsonl
+
+          STAMP=$(date -u +%Y%m%d)
+          OUT_FILE="weekly_out/weekly_audit_${STAMP}.json"
+
+          python3 scripts/weekly_deep_audit.py \
+            --history-jsonl weekly_out/audit_history.jsonl \
+            --out-json "$OUT_FILE" \
+            --days "$DAYS"
+
+          cat "$OUT_FILE"
+
+          gh release view "audit-history" >/dev/null 2>&1 || gh release create "audit-history" \
+            --title "Alagoas WRF — Histórico Cumulativo & Estado de Calibração" \
+            --notes "Banco contínuo de auditorias multi-sensor, relatórios semanais IGRA e estado de calibração."
+          gh release upload "audit-history" "$OUT_FILE" --clobber
+          echo "[OK] Relatório semanal publicado em audit-history!"
