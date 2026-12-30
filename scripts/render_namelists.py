@@ -22,6 +22,19 @@ def main() -> None:
     use_sst = str(args.use_noaa_sst).lower() in ("true", "1", "yes")
 
     sfclay = 5 if args.pbl_physics == 5 else (2 if args.pbl_physics == 2 else 1)
+    if args.pbl_physics == 5:
+        pbl_extra = (
+            " shcu_physics                        = 0,   0,\n"
+            " ishallow                            = 0,\n"
+            " bl_mynn_edmf                        = 1,   1,\n"
+            " bl_mynn_mixlength                   = 2,\n"
+            " bl_mynn_edmf_mom                    = 1,   1,\n"
+            " bl_mynn_cloudmix                    = 1,   1,\n"
+            " bl_mynn_tkeadvect                   = .false., .false.,\n"
+            " icloud_bl                           = 1,\n"
+        )
+    else:
+        pbl_extra = ""
     run_days = args.run_hours // 24
     run_hours_mod = args.run_hours % 24
 
@@ -53,6 +66,7 @@ def main() -> None:
         "{{MP}}": str(args.mp_physics),
         "{{PBL}}": str(args.pbl_physics),
         "{{SFCLAY}}": str(sfclay),
+        "{{PBL_EXTRA}}": pbl_extra,
         "{{NUM_METGRID_LEVELS}}": str(args.num_metgrid_levels),
     }
     wrf_out = wrf_tpl

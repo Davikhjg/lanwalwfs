@@ -32,13 +32,15 @@ on:
           - "8"
           - "6"
       pbl_physics:
-        description: "Camada Limite (2=MYJ/Eta, 5=MYNN2.5, 1=YSU/MM5)"
+        description: "Camada Limite (2=MYJ, 5=MYNN-EDMF, 11=Shin-Hong, 7=ACM2, 1=YSU)"
         type: choice
         required: true
         default: "2"
         options:
           - "2"
           - "5"
+          - "11"
+          - "7"
           - "1"
       use_noaa_sst:
         description: "Injetar TSM histórica de 5 km da NOAA CRW (D-1 do evento)?"
