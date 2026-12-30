@@ -95,46 +95,104 @@ def _compute_lpi_yair2010(ds, z0):
     return np.where(den > 0.0, num / np.maximum(den, 1.0), 0.0).astype(np.float32)
 
 
-def _compute_sbcape(ds, z0):
+def _lift_parcel_cape_cin(pres, tk, qv, dz, p0, t0_k, q0, k_start=None):
+    """Levanta uma parcela (p0, t0_k, q0) e retorna (CAPE, |CIN|) em J/kg."""
+    z0 = np.zeros_like(p0, dtype=np.float32)
+    p0 = np.maximum(p0, 50000.0)
+    t0_k = np.maximum(t0_k, 220.0)
+    q0 = np.maximum(q0, 1e-6)
+    e0 = np.maximum(1.0, (q0 * p0) / (0.622 + 0.378 * q0))
+    ln_e = np.log(e0 / 611.2)
+    td0_k = np.minimum(243.5 * ln_e / np.maximum(17.67 - ln_e, 1.0) + 273.15, t0_k)
+    t_lcl = 56.0 + 1.0 / (1.0 / np.maximum(td0_k - 56.0, 1.0) + np.log(t0_k / np.maximum(td0_k, 150.0)) / 800.0)
+    p_lcl = p0 * np.power(np.clip(t_lcl / t0_k, 0.2, 1.0), 1.0 / 0.2854)
+
+    tp, qp = t0_k.copy(), q0.copy()
+    cape = np.zeros_like(z0, dtype=np.float32)
+    cin_running = np.zeros_like(z0, dtype=np.float32)
+    cin_lfc = np.zeros_like(z0, dtype=np.float32)
+    Rd, cp, Lv, g = 287.05, 1004.0, 2.501e6, 9.81
+
+    for k in range(1, pres.shape[0]):
+        pk = np.maximum(pres[k], 5000.0)
+        p_prev = np.maximum(pres[k - 1], 5000.0)
+        p_mid = 0.5 * (pk + p_prev)
+        dp = pk - p_prev
+
+        if k_start is not None:
+            active = k > k_start
+        else:
+            active = pk < p0
+
+        dry = pk >= p_lcl
+        tp_dry = t0_k * np.power(np.clip(pk / p0, 0.05, 1.5), 0.2854)
+        es = 611.2 * np.exp(17.67 * (tp - 273.15) / np.maximum(tp - 29.65, 10.0))
+        rs = 0.622 * es / np.maximum(p_mid - es, 100.0)
+        dT_dp = (Rd * tp / (cp * p_mid)) * (1.0 + (Lv * rs) / (Rd * tp)) / (1.0 + (Lv * Lv * 0.622 * rs) / (cp * Rd * tp * tp))
+        tp_next = np.where(dry, tp_dry, tp + dT_dp * dp)
+        es_k = 611.2 * np.exp(17.67 * (tp_next - 273.15) / np.maximum(tp_next - 29.65, 10.0))
+        rs_k = 0.622 * es_k / np.maximum(pk - es_k, 100.0)
+        qp_next = np.where(dry, q0, np.minimum(qp, rs_k))
+
+        tp = np.where(active, tp_next, tp)
+        qp = np.where(active, qp_next, qp)
+
+        tv_p = tp * (1.0 + 0.61 * qp)
+        tv_e = tk[k] * (1.0 + 0.61 * qv[k])
+        buoy = g * (tv_p - tv_e) / np.maximum(tv_e, 150.0)
+        area = buoy * dz[k]
+
+        pos = active & (area > 0.0)
+        neg = active & (area < 0.0)
+        cape += np.where(pos, area, 0.0)
+        cin_running += np.where(neg, -area, 0.0)
+        # Registra apenas a energia negativa acumulada antes de atingir flutuabilidade positiva (LFC)
+        cin_lfc = np.where(pos & (cape <= 250.0), cin_running, cin_lfc)
+
+    cape = np.clip(cape, 0.0, 6000.0).astype(np.float32)
+    cin = np.where(cape >= 25.0, np.clip(cin_lfc, 0.0, 500.0), 0.0).astype(np.float32)
+    return cape, cin
+
+
+def _compute_cape_cin_suite(ds, z0):
+    """Calcula MLCAPE (0-100 hPa), MLCIN, MUCAPE (0-300 hPa) e SBCIN."""
     needed = ("T", "P", "PB", "PH", "PHB", "QVAPOR")
     if not all(k in ds.variables for k in needed):
-        return z0.copy()
+        return z0.copy(), z0.copy(), z0.copy(), z0.copy()
     ph = np.array(ds.variables["PH"][0], dtype=np.float32) + np.array(ds.variables["PHB"][0], dtype=np.float32)
     dz = np.maximum(1.0, (ph[1:] - ph[:-1]) / 9.81)
     pres = np.array(ds.variables["P"][0], dtype=np.float32) + np.array(ds.variables["PB"][0], dtype=np.float32)
     theta = np.array(ds.variables["T"][0], dtype=np.float32) + 300.0
     tk = theta * np.power(np.maximum(pres, 100.0) / 100000.0, 0.2854)
     qv = np.maximum(0.0, np.array(ds.variables["QVAPOR"][0], dtype=np.float32))
-    p0 = np.maximum(pres[0], 50000.0)
-    t0_k = np.maximum(tk[0], 220.0)
-    q0 = np.maximum(qv[0], 1e-6)
-    e0 = np.maximum(1.0, (q0 * p0) / (0.622 + 0.378 * q0))
-    ln_e = np.log(e0 / 611.2)
-    td0_k = np.minimum(243.5 * ln_e / np.maximum(17.67 - ln_e, 1.0) + 273.15, t0_k)
-    t_lcl = 56.0 + 1.0 / (1.0 / np.maximum(td0_k - 56.0, 1.0) + np.log(t0_k / np.maximum(td0_k, 150.0)) / 800.0)
-    p_lcl = p0 * np.power(np.clip(t_lcl / t0_k, 0.2, 1.0), 1.0 / 0.2854)
-    tp, qp = t0_k.copy(), q0.copy()
-    cape = np.zeros_like(z0, dtype=np.float32)
-    Rd, cp, Lv, g = 287.05, 1004.0, 2.501e6, 9.81
-    for k in range(1, pres.shape[0]):
-        pk = np.maximum(pres[k], 5000.0)
-        p_prev = np.maximum(pres[k - 1], 5000.0)
-        p_mid = 0.5 * (pk + p_prev)
-        dp = pk - p_prev
-        dry = pk >= p_lcl
-        tp_dry = t0_k * np.power(pk / p0, 0.2854)
-        es = 611.2 * np.exp(17.67 * (tp - 273.15) / np.maximum(tp - 29.65, 10.0))
-        rs = 0.622 * es / np.maximum(p_mid - es, 100.0)
-        dT_dp = (Rd * tp / (cp * p_mid)) * (1.0 + (Lv * rs) / (Rd * tp)) / (1.0 + (Lv * Lv * 0.622 * rs) / (cp * Rd * tp * tp))
-        tp = np.where(dry, tp_dry, tp + dT_dp * dp)
-        es_k = 611.2 * np.exp(17.67 * (tp - 273.15) / np.maximum(tp - 29.65, 10.0))
-        rs_k = 0.622 * es_k / np.maximum(pk - es_k, 100.0)
-        qp = np.where(dry, q0, np.minimum(qp, rs_k))
-        tv_p = tp * (1.0 + 0.61 * qp)
-        tv_e = tk[k] * (1.0 + 0.61 * qv[k])
-        buoy = g * (tv_p - tv_e) / np.maximum(tv_e, 150.0)
-        cape += np.where(buoy > 0.0, buoy * dz[k], 0.0)
-    return np.clip(cape, 0.0, 6000.0).astype(np.float32)
+
+    # 1) Surface-Based (SB) -> SBCIN
+    _, sbcin = _lift_parcel_cape_cin(pres, tk, qv, dz, pres[0], tk[0], qv[0], k_start=np.zeros_like(z0, dtype=np.int32))
+
+    # 2) Mixed-Layer (ML, 0-100 hPa) -> MLCAPE + MLCIN
+    ml_mask = pres >= (pres[0:1] - 10000.0)
+    ml_mask[0] = True
+    w_ml = np.where(ml_mask, dz, 0.0)
+    w_sum = np.maximum(np.sum(w_ml, axis=0), 1.0)
+    th_ml = np.sum(theta * w_ml, axis=0) / w_sum
+    q_ml = np.sum(qv * w_ml, axis=0) / w_sum
+    p_ml = pres[0]
+    t_ml = th_ml * np.power(np.maximum(p_ml, 100.0) / 100000.0, 0.2854)
+    mlcape, mlcin = _lift_parcel_cape_cin(pres, tk, qv, dz, p_ml, t_ml, q_ml, k_start=np.zeros_like(z0, dtype=np.int32))
+
+    # 3) Most-Unstable (MU, maior theta_e nos primeiros 300 hPa) -> MUCAPE
+    mu_mask = pres >= (pres[0:1] - 30000.0)
+    mu_mask[0] = True
+    Lv_cp = 2501.0
+    th_e = theta * np.exp(Lv_cp * qv / np.maximum(tk, 200.0))
+    th_e_masked = np.where(mu_mask, th_e, -1e9)
+    k_mu = np.argmax(th_e_masked, axis=0).astype(np.int32)
+    p_mu = np.take_along_axis(pres, k_mu[None, ...], axis=0)[0]
+    t_mu = np.take_along_axis(tk, k_mu[None, ...], axis=0)[0]
+    q_mu = np.take_along_axis(qv, k_mu[None, ...], axis=0)[0]
+    mucape, _ = _lift_parcel_cape_cin(pres, tk, qv, dz, p_mu, t_mu, q_mu, k_start=k_mu)
+
+    return mlcape, mucape, mlcin, sbcin
 
 
 def _compute_graupel_path(ds, z0):
@@ -249,6 +307,14 @@ def main() -> None:
         (4500.0, (0.66, 0.33, 0.97, 0.95)),
     ], 300.0, 4500.0)
 
+    cin_cmap, cin_norm = _make_rgba_cmap([
+        (10.0,  (0.56, 0.88, 0.98, 0.00)),
+        (25.0,  (0.22, 0.74, 0.97, 0.50)),
+        (60.0,  (0.39, 0.40, 0.95, 0.74)),
+        (120.0, (0.66, 0.33, 0.97, 0.88)),
+        (220.0, (0.86, 0.15, 0.47, 0.96)),
+    ], 10.0, 220.0)
+
     t2_cmap, t2_norm = _make_rgba_cmap([
         (18.0, (0.15, 0.45, 0.95, 0.76)),
         (22.0, (0.10, 0.75, 0.88, 0.76)),
@@ -339,7 +405,7 @@ def main() -> None:
             if rain_f6 is None and fhr >= 6.0:
                 rain_f6 = rain_tot.copy()
             rain_disp = np.maximum(0.0, rain_tot - rain_f3) if rain_f3 is not None else rain_tot
-            cape = _compute_sbcape(ds, z0)
+            cape, mucape, mlcin, sbcin = _compute_cape_cin_suite(ds, z0)
             td2 = _compute_td2(ds, t2, z0)
             conv = _compute_conv10(u10, v10)
             graup = _compute_graupel_path(ds, z0)
@@ -364,6 +430,9 @@ def main() -> None:
         _save_png(gust, out_dir / f"gust_{tag}.png",     gust_cmap, gust_norm, 22.0)
         _save_png(rain_disp, out_dir / f"rain_acc_{tag}.png", rain_cmap,  rain_norm,  0.5)
         _save_png(cape,      out_dir / f"cape_{tag}.png",     cape_cmap,  cape_norm,  300.0, dpi=140)
+        _save_png(mucape,    out_dir / f"mucape_{tag}.png",   cape_cmap,  cape_norm,  300.0, dpi=140)
+        _save_png(mlcin,     out_dir / f"mlcin_{tag}.png",    cin_cmap,   cin_norm,   10.0,  dpi=140)
+        _save_png(sbcin,     out_dir / f"sbcin_{tag}.png",    cin_cmap,   cin_norm,   10.0,  dpi=140)
         _save_png(t2,        out_dir / f"t2_{tag}.png",       t2_cmap,    t2_norm,    None,  dpi=140)
         _save_png(td2,       out_dir / f"td2_{tag}.png",      td2_cmap,   td2_norm,   None,  dpi=140)
         _save_png(conv,      out_dir / f"conv_{tag}.png",     conv_cmap,  conv_norm,  1.0,   dpi=150)
@@ -385,6 +454,10 @@ def main() -> None:
                 "rain_1h_mm":   round(float(rain_step[ci, cj]), 1),
                 "t2_c":         round(float(t2[ci, cj]), 1),
                 "td2_c":        round(float(td2[ci, cj]), 1),
+                "mlcape_jkg":   round(float(cape[ci, cj]), 0),
+                "mucape_jkg":   round(float(mucape[ci, cj]), 0),
+                "mlcin_jkg":    round(float(mlcin[ci, cj]), 0),
+                "sbcin_jkg":    round(float(sbcin[ci, cj]), 0),
                 "wspd10_kmh":   round(float(np.hypot(u10[ci, cj], v10[ci, cj]) * 3.6), 1),
                 "wdir10_deg":   round(float((np.degrees(np.arctan2(-u10[ci, cj], -v10[ci, cj])) + 360.0) % 360.0), 0),
             })
