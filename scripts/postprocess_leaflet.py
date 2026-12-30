@@ -225,6 +225,44 @@ def _compute_conv10(u10, v10):
     return np.maximum(0.0, -(du_dx + dv_dy) * 1e4).astype(np.float32)
 
 
+
+def _compute_env_suite(ds, u10, v10, z0):
+    """Calcula cisalhamento 0-3 km (km/h), 0-6 km (km/h), PWAT (mm) e Δθe microburst (K)."""
+    try:
+        ph = np.asarray(ds.variables["PH"][0], dtype=np.float32) + np.asarray(ds.variables["PHB"][0], dtype=np.float32)
+        z_stag = ph / 9.81
+        z_agl = 0.5 * (z_stag[:-1] + z_stag[1:]) - z_stag[0:1]
+
+        u_raw = np.asarray(ds.variables["U"][0], dtype=np.float32)
+        v_raw = np.asarray(ds.variables["V"][0], dtype=np.float32)
+        u = 0.5 * (u_raw[:, :, :-1] + u_raw[:, :, 1:])
+        v = 0.5 * (v_raw[:, :-1, :] + v_raw[:, 1:, :])
+
+        k3 = np.argmin(np.abs(z_agl - 3000.0), axis=0)[None, :, :]
+        k6 = np.argmin(np.abs(z_agl - 6000.0), axis=0)[None, :, :]
+        u3 = np.take_along_axis(u, k3, axis=0)[0]
+        v3 = np.take_along_axis(v, k3, axis=0)[0]
+        u6 = np.take_along_axis(u, k6, axis=0)[0]
+        v6 = np.take_along_axis(v, k6, axis=0)[0]
+        shear_03 = np.hypot(u3 - u10, v3 - v10) * 3.6
+        shear_06 = np.hypot(u6 - u10, v6 - v10) * 3.6
+
+        pres = np.asarray(ds.variables["P"][0], dtype=np.float32) + np.asarray(ds.variables["PB"][0], dtype=np.float32)
+        qv = np.maximum(0.0, np.asarray(ds.variables["QVAPOR"][0], dtype=np.float32))
+        dp = np.abs(np.diff(pres, axis=0))
+        pwat = np.sum(0.5 * (qv[:-1] + qv[1:]) * dp, axis=0) / 9.81
+
+        th = np.asarray(ds.variables["T"][0], dtype=np.float32) + 300.0
+        tk = th * (pres / 100000.0) ** 0.2854
+        theta_e = (tk + 2500.0 * qv) * (100000.0 / np.maximum(pres, 1000.0)) ** 0.2854
+        mid_mask = (z_agl >= 1000.0) & (z_agl <= 5500.0)
+        te_mid = np.where(mid_mask, theta_e, np.nan)
+        te_min = np.nanmin(te_mid, axis=0)
+        dthetae = np.nan_to_num(np.maximum(0.0, theta_e[0] - te_min), nan=0.0)
+        return shear_03, shear_06, pwat, dthetae
+    except Exception:
+        return z0.copy(), z0.copy(), z0.copy(), z0.copy()
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--work-dir", required=True)
@@ -352,6 +390,43 @@ def main() -> None:
         (14.0, (0.92, 0.28, 0.98, 1.00)),
     ], 0.25, 14.0, gamma=0.65)
 
+    rain1h_cmap, rain1h_norm = _make_rgba_cmap([
+        (0.5,  (0.22, 0.74, 0.97, 0.00)),
+        (2.0,  (0.22, 0.74, 0.97, 0.55)),
+        (5.0,  (0.13, 0.77, 0.37, 0.78)),
+        (12.0, (0.98, 0.80, 0.08, 0.88)),
+        (25.0, (0.98, 0.45, 0.09, 0.95)),
+        (45.0, (0.94, 0.27, 0.27, 0.98)),
+        (70.0, (0.85, 0.27, 0.94, 1.00)),
+    ], 0.5, 70.0, gamma=0.70)
+
+    shear_cmap, shear_norm = _make_rgba_cmap([
+        (15.0, (0.22, 0.74, 0.97, 0.00)),
+        (25.0, (0.22, 0.74, 0.97, 0.50)),
+        (40.0, (0.13, 0.77, 0.37, 0.72)),
+        (55.0, (0.98, 0.80, 0.08, 0.85)),
+        (75.0, (0.98, 0.45, 0.09, 0.93)),
+        (95.0, (0.94, 0.27, 0.27, 0.98)),
+        (120., (0.85, 0.27, 0.94, 1.00)),
+    ], 15.0, 120.0)
+
+    pwat_cmap, pwat_norm = _make_rgba_cmap([
+        (20.0, (0.71, 0.45, 0.14, 0.65)),
+        (32.0, (0.92, 0.70, 0.03, 0.70)),
+        (42.0, (0.53, 0.94, 0.67, 0.75)),
+        (50.0, (0.08, 0.72, 0.65, 0.82)),
+        (58.0, (0.15, 0.39, 0.92, 0.90)),
+        (68.0, (0.58, 0.20, 0.92, 0.96)),
+    ], 20.0, 68.0)
+
+    dte_cmap, dte_norm = _make_rgba_cmap([
+        (10.0, (0.22, 0.74, 0.97, 0.00)),
+        (15.0, (0.98, 0.88, 0.28, 0.58)),
+        (20.0, (0.98, 0.57, 0.24, 0.80)),
+        (25.0, (0.94, 0.27, 0.27, 0.93)),
+        (32.0, (0.85, 0.27, 0.94, 1.00)),
+    ], 10.0, 32.0)
+
     with nc.Dataset(files[0]) as d0:
         lats = np.array(d0.variables["XLAT"][0], dtype=np.float32)
         lons = np.array(d0.variables["XLONG"][0], dtype=np.float32)
@@ -370,6 +445,7 @@ def main() -> None:
     cities_out = {c: [] for c in CITIES}
     regions_out = {r: [] for r in REGIONS}
     prev_rain = None
+    rain_hist = []
     rain_f3 = None
     rain_f6 = None
     spinup = 6.0 if args.run_hours >= 12 else 0.0
@@ -425,7 +501,7 @@ def main() -> None:
 
         tag = f"f{idx:03d}"
         _save_png(refd, out_dir / f"refd_max_{tag}.png", refd_cmap, refd_norm, 16.0)
-        _save_png(lpi,  out_dir / f"lpi_{tag}.png",      lpi_cmap,  lpi_norm,  1.0)
+        _save_png(lpi,  out_dir / f"lpi_{tag}.png",      lpi_cmap,  lpi_norm,  0.08)
         _save_png(wup,  out_dir / f"wup_{tag}.png",      wup_cmap,  wup_norm,  6.5)
         _save_png(gust, out_dir / f"gust_{tag}.png",     gust_cmap, gust_norm, 22.0)
         _save_png(rain_disp, out_dir / f"rain_acc_{tag}.png", rain_cmap,  rain_norm,  0.5)
@@ -436,7 +512,12 @@ def main() -> None:
         _save_png(t2,        out_dir / f"t2_{tag}.png",       t2_cmap,    t2_norm,    None,  dpi=140)
         _save_png(td2,       out_dir / f"td2_{tag}.png",      td2_cmap,   td2_norm,   None,  dpi=140)
         _save_png(conv,      out_dir / f"conv_{tag}.png",     conv_cmap,  conv_norm,  1.0,   dpi=150)
-        _save_png(graup,     out_dir / f"graup_{tag}.png",    graup_cmap, graup_norm, 0.25)
+        _save_png(graup,     out_dir / f"graup_{tag}.png",    graup_cmap,  graup_norm,  0.25)
+        _save_png(rain_1h,   out_dir / f"rain_1h_{tag}.png",  rain1h_cmap, rain1h_norm, 0.5,  dpi=140)
+        _save_png(shear_03,  out_dir / f"shear_03_{tag}.png", shear_cmap,  shear_norm,  15.0, dpi=130)
+        _save_png(shear_06,  out_dir / f"shear_06_{tag}.png", shear_cmap,  shear_norm,  15.0, dpi=130)
+        _save_png(pwat,      out_dir / f"pwat_{tag}.png",     pwat_cmap,   pwat_norm,   None, dpi=130)
+        _save_png(dthetae,   out_dir / f"dthetae_{tag}.png",  dte_cmap,    dte_norm,    10.0, dpi=130)
         frames.append({"fhr": fhr, "utc": utc, "tag": tag})
 
         ny, nx = lats.shape
