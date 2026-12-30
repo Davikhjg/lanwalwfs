@@ -18,7 +18,7 @@ on:
       pbl_physics:
         description: "Camada Limite (2=MYJ, 5=MYNN2.5, 1=YSU)"
         required: true
-        default: "2"
+        default: "5"
       use_noaa_sst:
         description: "Injetar TSM pura de 5 km da NOAA CRW?"
         type: boolean
@@ -97,7 +97,7 @@ jobs:
             --init-date "${{ steps.icon.outputs.init_date }}" \
             --run-hours "${{ inputs.run_hours || '30' }}" \
             --mp-physics "${{ inputs.mp_physics || '8' }}" \
-            --pbl-physics "${{ inputs.pbl_physics || '2' }}" \
+            --pbl-physics "${{ inputs.pbl_physics || '5' }}" \
             --use-noaa-sst "${{ github.event_name == 'schedule' && 'true' || inputs.use_noaa_sst }}" \
             --num-metgrid-levels 18 \
             --out-dir work
@@ -162,7 +162,7 @@ jobs:
             --init-date "${{ steps.icon.outputs.init_date }}" \
             --run-hours "${{ inputs.run_hours || '30' }}" \
             --mp-physics "${{ inputs.mp_physics || '8' }}" \
-            --pbl-physics "${{ inputs.pbl_physics || '2' }}"
+            --pbl-physics "${{ inputs.pbl_physics || '5' }}"
           if [ "${{ inputs.verify_glm }}" = "true" ]; then
             python3 scripts/verify_hindcast_glm.py \
               --work-dir work \
@@ -178,8 +178,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if [ "${{ inputs.verify_glm }}" = "true" ]; then
-            TAG="hindcast-${{ steps.icon.outputs.init_date }}-icon-mp${{ inputs.mp_physics || '8' }}-pbl${{ inputs.pbl_physics || '2' }}"
-            TITLE="Hindcast ICON ${{ steps.icon.outputs.init_date }} (MP=${{ inputs.mp_physics || '8' }}, PBL=${{ inputs.pbl_physics || '2' }})"
+            TAG="hindcast-${{ steps.icon.outputs.init_date }}-icon-mp${{ inputs.mp_physics || '8' }}-pbl${{ inputs.pbl_physics || '5' }}"
+            TITLE="Hindcast ICON ${{ steps.icon.outputs.init_date }} (MP=${{ inputs.mp_physics || '8' }}, PBL=${{ inputs.pbl_physics || '5' }})"
             NOTES="WRF-ARW 3km driven by DWD ICON 13km Open Data verified against real GOES-19 GLM flashes."
           else
             TAG="latest-icon"
