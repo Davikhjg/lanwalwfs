@@ -327,12 +327,15 @@ def _fetch_merge_hour(dt_utc: datetime, lat_min: float, lat_max: float, lon_min:
             tmp.flush()
             ds = xr.open_dataset(
                 tmp.name, engine="cfgrib",
-                backend_kwargs={"filter_by_keys": {"shortName": "rdp"}, "indexpath": ""},
+                backend_kwargs={"indexpath": ""},
             )
+            var_name = next((v for v in ("rdp", "prec", "tp", "prate") if v in ds.data_vars), list(ds.data_vars)[0])
             lats = ds["latitude"].values.astype(np.float64)
             lons = ds["longitude"].values.astype(np.float64)
             lons = np.where(lons > 180.0, lons - 360.0, lons)
-            rdp = np.nan_to_num(ds["rdp"].values.astype(np.float32), nan=0.0)
+            rdp = np.nan_to_num(ds[var_name].values.astype(np.float32), nan=0.0)
+            if rdp.ndim > 2:
+                rdp = rdp.reshape(-1, rdp.shape[-2], rdp.shape[-1])[0]
             ds.close()
         la_idx = np.where((lats >= lat_min - 0.1) & (lats <= lat_max + 0.1))[0]
         lo_idx = np.where((lons >= lon_min - 0.1) & (lons <= lon_max + 0.1))[0]
@@ -340,7 +343,10 @@ def _fetch_merge_hour(dt_utc: datetime, lat_min: float, lat_max: float, lon_min:
             return None
         sub = rdp[np.ix_(la_idx, lo_idx)]
         return lats[la_idx], lons[lo_idx], np.maximum(0.0, sub)
-    except Exception:
+    except Exception as exc:
+        if not getattr(_fetch_merge_hour, "_logged_err", False):
+            _fetch_merge_hour._logged_err = True
+            print(f"[MERGE WARN] {url} -> {type(exc).__name__}: {exc}")
         return None
 
 
@@ -358,7 +364,7 @@ def fetch_merge_window(
         return None, None, None, 0, 0
 
     results = []
-    with ThreadPoolExecutor(max_workers=8) as pool:
+    with ThreadPoolExecutor(max_workers=4) as pool:
         futs = [pool.submit(_fetch_merge_hour, dt, lat_min, lat_max, lon_min, lon_max) for dt in hours]
         for fut in futs:
             res = fut.result()
@@ -474,6 +480,106 @@ def fetch_metar_iem(station: str, t_start: datetime, t_end: datetime) -> list[di
     except Exception:
         pass
     return rows
+
+
+
+
+def fetch_metar_chain_batch(
+    stations: tuple[str, ...], t_start: datetime, t_end: datetime
+) -> dict[str, list[dict]]:
+    """Fetch all stations in ONE IEM request (avoids 1 req/s IP throttle) with backoff + AWC batch fallback."""
+    import random, time
+    out: dict[str, list[dict]] = {st: [] for st in stations}
+    t_end_pad = t_end + timedelta(days=1)
+    st_params = "&".join(f"station={st}" for st in stations)
+    url = (
+        f"https://mesonet.agron.iastate.edu/cgi-bin/request/asos.py?"
+        f"{st_params}&data=tmpc&data=dwpc&data=sknt&data=drct&data=alti&data=wxcodes"
+        f"&year1={t_start.year}&month1={t_start.month}&day1={t_start.day}"
+        f"&year2={t_end_pad.year}&month2={t_end_pad.month}&day2={t_end_pad.day}"
+        f"&tz=Etc%2FUTC&format=onlycomma&latlon=no&elev=no&missing=M&trace=T&direct=no&report_type=3"
+    )
+    def _f(v):
+        return float(v) if v not in ("M", "", "None") else None
+
+    for attempt in range(4):
+        try:
+            r = requests.get(url, timeout=25, headers={"User-Agent": UA})
+            if r.status_code == 200:
+                lines = r.text.strip().splitlines()
+                for line in lines[1:]:
+                    parts = line.split(",")
+                    if len(parts) < 8:
+                        continue
+                    st = parts[0].strip().upper()
+                    if st not in out:
+                        continue
+                    try:
+                        dt = datetime.strptime(parts[1][:16], "%Y-%m-%d %H:%M")
+                    except Exception:
+                        continue
+                    if dt < t_start or dt > t_end:
+                        continue
+                    alti_in = _f(parts[6])
+                    sknt = _f(parts[4])
+                    out[st].append({
+                        "utc": dt.strftime("%Y-%m-%d %H:%M"),
+                        "hour_utc": dt.hour,
+                        "t2_c": _f(parts[2]),
+                        "td2_c": _f(parts[3]),
+                        "wspd_kmh": round(sknt * 1.852, 1) if sknt is not None else None,
+                        "wdir_deg": _f(parts[5]),
+                        "qnh_hpa": round(alti_in * 33.8639, 1) if alti_in is not None else None,
+                        "wx": parts[7] if parts[7] not in ("M", "") else "",
+                    })
+                break
+            if r.status_code in (429, 503):
+                time.sleep((2 ** attempt) * 1.5 + random.uniform(0.3, 1.2))
+            else:
+                print(f"[METAR IEM WARN] HTTP {r.status_code}")
+                break
+        except Exception as exc:
+            print(f"[METAR IEM WARN] attempt {attempt+1}: {exc}")
+            time.sleep(2.0 + attempt)
+
+    missing = [st for st in stations if not out[st]]
+    age_days = (datetime.now(timezone.utc).replace(tzinfo=None) - t_start).total_seconds() / 86400.0
+    if missing and age_days <= 29:
+        try:
+            date_iso = (t_end + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            awc_url = (
+                f"https://aviationweather.gov/api/data/metar?"
+                f"ids={','.join(missing)}&date={date_iso}&hours=28&format=json"
+            )
+            r = requests.get(awc_url, timeout=25, headers={"User-Agent": UA})
+            if r.status_code == 200 and r.text.strip().startswith("["):
+                for item in r.json():
+                    st = (item.get("icaoId") or "").upper()
+                    if st not in out:
+                        continue
+                    rt = (item.get("reportTime") or "").replace(" ", "T")
+                    try:
+                        dt = datetime.strptime(rt[:16], "%Y-%m-%dT%H:%M")
+                    except Exception:
+                        continue
+                    if dt < t_start or dt > t_end:
+                        continue
+                    wspd_kt = item.get("wspd")
+                    out[st].append({
+                        "utc": dt.strftime("%Y-%m-%d %H:%M"),
+                        "hour_utc": dt.hour,
+                        "t2_c": float(item["temp"]) if item.get("temp") is not None else None,
+                        "td2_c": float(item["dewp"]) if item.get("dewp") is not None else None,
+                        "wspd_kmh": round(float(wspd_kt) * 1.852, 1) if isinstance(wspd_kt, (int, float)) else None,
+                        "wdir_deg": float(item["wdir"]) if isinstance(item.get("wdir"), (int, float)) else None,
+                        "qnh_hpa": float(item["altim"]) if item.get("altim") is not None else None,
+                        "wx": str(item.get("wxString") or ""),
+                    })
+                for st in missing:
+                    out[st].sort(key=lambda x: x["utc"])
+        except Exception as exc:
+            print(f"[METAR AWC WARN] {exc}")
+    return out
 
 
 def analyze_frontal_chain(chain: dict[str, list[dict]]) -> dict:
@@ -841,11 +947,7 @@ def main() -> None:
         }
 
     # --- Sensor 3: METAR Chain (SBSV -> SBAR -> SBMO) ---
-    metar_chain = {}
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        futs = {st: pool.submit(fetch_metar_iem, st, t_start, t_end) for st in ("SBSV", "SBAR", "SBMO", "SBRF")}
-        for st, fut in futs.items():
-            metar_chain[st] = fut.result()
+    metar_chain = fetch_metar_chain_batch(("SBSV", "SBAR", "SBMO", "SBRF"), t_start, t_end)
 
     frontal_info = analyze_frontal_chain(metar_chain)
     sbmo_pbl = evaluate_sbmo_pbl(metar_chain.get("SBMO", []), summary_data)

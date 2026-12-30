@@ -78,7 +78,8 @@ jobs:
       - name: Install lightweight Python stack (no wrf-python)
         run: |
           python3 -m pip install --upgrade pip
-          pip install --no-cache-dir numpy scipy xarray netCDF4 matplotlib requests
+          sudo apt-get update -qq && sudo apt-get install -y -qq libeccodes0
+          pip install --no-cache-dir numpy scipy xarray netCDF4 matplotlib requests cfgrib eccodes
 
       - name: Resolve target hindcast init_date
         id: cfg
