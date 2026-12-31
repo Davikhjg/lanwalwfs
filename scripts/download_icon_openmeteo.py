@@ -80,7 +80,7 @@ def _read_var_neb(var: str, times_unix: list[int]) -> np.ndarray:
         for attempt in range(5):
             try:
                 r = OmFileReader.from_fsspec(fs, path)
-                if getattr(r, 'ndim', 2) == 3:
+                if len(r.shape) == 3:
                     block = np.asarray(r[LAT0_IDX:LAT1_IDX, LON0_IDX:LON0_IDX + NX, t_min:t_max], dtype=np.float32)
                 else:
                     block = np.empty((NY, NX, t_max - t_min), dtype=np.float32)
