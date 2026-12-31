@@ -175,8 +175,8 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     session = requests.Session()
     _retry = Retry(
-        total=6,
-        backoff_factor=1.5,
+        total=10,
+        backoff_factor=2.5,
         status_forcelist=(429, 500, 502, 503, 504),
         allowed_methods=("HEAD", "GET"),
         raise_on_status=False,

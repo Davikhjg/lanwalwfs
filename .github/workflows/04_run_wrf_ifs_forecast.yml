@@ -115,6 +115,9 @@ jobs:
               /home/wrfuser/WPS/ungrib/src/ungrib.exe
               mkdir -p metgrid && ln -sf /home/wrfuser/WPS/metgrid/METGRID.TBL.ARW metgrid/METGRID.TBL
               mpirun -n 4 -ppn 4 /home/wrfuser/WPS/metgrid/src/metgrid.exe
+              NCD=$(command -v ncdump || find /home/wrfuser /usr/local /opt -name ncdump 2>/dev/null | head -n 1)
+              MET_LVLS=$($NCD -h $(ls met_em.d01.*.nc | head -n 1) | grep -oE '(num_metgrid_levels|BOTTOM-TOP_GRID_DIMENSION) *= *[0-9]+' | grep -oE '[0-9]+' | head -n 1)
+              if [ -n "$MET_LVLS" ]; then echo "[IFS] Auto num_metgrid_levels=$MET_LVLS"; sed -i "s/num_metgrid_levels *= *[0-9]\+/num_metgrid_levels = $MET_LVLS/" namelist.input; fi
               ln -sf /home/wrfuser/WRF/run/RRTMG_* .
               ln -sf /home/wrfuser/WRF/run/*.TBL .
               ln -sf /home/wrfuser/WRF/run/ozone* /home/wrfuser/WRF/run/CAMtr_* /home/wrfuser/WRF/run/aerosol* /home/wrfuser/WRF/run/ETAMPNEW* /home/wrfuser/WRF/run/tr* . 2>/dev/null || true

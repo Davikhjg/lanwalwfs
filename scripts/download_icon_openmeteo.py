@@ -80,10 +80,13 @@ def _read_var_neb(var: str, times_unix: list[int]) -> np.ndarray:
         for attempt in range(5):
             try:
                 r = OmFileReader.from_fsspec(fs, path)
-                block = np.empty((NY, NX, t_max - t_min), dtype=np.float32)
-                for yi, lat_i in enumerate(range(LAT0_IDX, LAT1_IDX)):
-                    i0 = lat_i * N_LON + LON0_IDX
-                    block[yi] = r[i0 : i0 + NX, t_min:t_max]
+                if getattr(r, 'ndim', 2) == 3:
+                    block = np.asarray(r[LAT0_IDX:LAT1_IDX, LON0_IDX:LON0_IDX + NX, t_min:t_max], dtype=np.float32)
+                else:
+                    block = np.empty((NY, NX, t_max - t_min), dtype=np.float32)
+                    for yi, lat_i in enumerate(range(LAT0_IDX, LAT1_IDX)):
+                        i0 = lat_i * N_LON + LON0_IDX
+                        block[yi] = r[i0 : i0 + NX, t_min:t_max]
                 for ti, off in pairs:
                     out[ti] = block[:, :, off - t_min]
                 break
