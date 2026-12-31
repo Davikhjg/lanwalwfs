@@ -1,0 +1,145 @@
+name: 08 - Batch Hindcast Dispatcher (Auto-Queue até 10)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/08_batch_dispatcher.yml"
+  workflow_dispatch:
+    inputs:
+      pack:
+        description: "Qual pacote disparar?"
+        type: choice
+        required: true
+        default: "trio-completo"
+        options:
+          - "trio-completo"
+          - "euro-4datas"
+          - "icon-6datas"
+          - "gfs-6datas"
+      mp_physics:
+        description: "Microfísica (em euro-4datas, icon-6datas e gfs-6datas)"
+        required: true
+        default: "8"
+      pbl_physics:
+        description: "Camada Limite (em euro-4datas, icon-6datas e gfs-6datas)"
+        required: true
+        default: "5"
+      max_parallel:
+        description: "Máximo de jobs WRF ao mesmo tempo"
+        required: true
+        default: "10"
+      skip_existing:
+        description: "Pular datas que já têm Release pronto?"
+        type: boolean
+        required: true
+        default: true
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: batch-hindcast-dispatcher
+  cancel-in-progress: false
+
+jobs:
+  dispatch-batch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Auto-dispatch missing GFS, Euro and ICON hindcasts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PACK: ${{ inputs.pack }}
+          MP: ${{ inputs.mp_physics }}
+          PBL: ${{ inputs.pbl_physics }}
+          MAX_PAR: ${{ inputs.max_parallel }}
+          SKIP_EX: ${{ inputs.skip_existing }}
+        run: |
+          set -euo pipefail
+
+          PACK="${PACK:-trio-completo}"
+          MP="${MP:-8}"
+          PBL="${PBL:-5}"
+          MAX_PAR="${MAX_PAR:-10}"
+          SKIP_EX="${SKIP_EX:-true}"
+
+          GFS_DATES="20261227_00 20260212_00 20250110_00 20240222_00 20240210_12 20240124_00"
+          EURO_DATES="20261227_00 20260212_00 20250110_00 20240222_00"
+          ICON_DATES="20261227_00 20260212_00 20250110_00 20240222_00 20240210_12 20240124_00"
+
+          QUEUE=()
+          if [ "$PACK" = "trio-completo" ]; then
+            for d in $EURO_DATES; do QUEUE+=("euro|$d|8|2"); done
+            for d in $ICON_DATES; do QUEUE+=("icon|$d|8|5"); done
+            for d in $GFS_DATES;  do QUEUE+=("gfs|$d|8|2");  done
+          elif [ "$PACK" = "euro-4datas" ]; then
+            for d in $EURO_DATES; do QUEUE+=("euro|$d|$MP|$PBL"); done
+          elif [ "$PACK" = "icon-6datas" ]; then
+            for d in $ICON_DATES; do QUEUE+=("icon|$d|$MP|$PBL"); done
+          elif [ "$PACK" = "gfs-6datas" ]; then
+            for d in $GFS_DATES;  do QUEUE+=("gfs|$d|$MP|$PBL");  done
+          fi
+
+          count_active() {
+            local n_in n_q
+            n_in=$(gh run list -R "$REPO" --status in_progress --limit 50 --json workflowName -q '[.[] | select(.workflowName | startswith("08") | not)] | length' 2>/dev/null || echo 0)
+            n_q=$(gh run list -R "$REPO" --status queued --limit 50 --json workflowName -q '[.[] | select(.workflowName | startswith("08") | not)] | length' 2>/dev/null || echo 0)
+            echo $((n_in + n_q))
+          }
+
+          # Se houver rodadas em andamento agora, espera terminarem para não repetir nenhuma
+          while true; do
+            ACT0=$(count_active)
+            if [ "$ACT0" -eq 0 ]; then
+              break
+            fi
+            echo "[WAIT-INIT] Ainda há $ACT0 rodada(s) em andamento... aguardando 60s para checar os Releases sem duplicar."
+            sleep 60
+          done
+
+          echo "[BATCH] Pacote=$PACK | Total=${#QUEUE[@]} | Max paralelo=$MAX_PAR | Skip=$SKIP_EX"
+
+          for item in "${QUEUE[@]}"; do
+            IFS='|' read -r model dt mp pbl <<< "$item"
+            if [ "$model" = "gfs" ]; then
+              TAG="hindcast-${dt}-mp${mp}-pbl${pbl}"
+            elif [ "$model" = "euro" ]; then
+              TAG="hindcast-${dt}-ifs-mp${mp}-pbl${pbl}"
+            else
+              TAG="hindcast-${dt}-icon-mp${mp}-pbl${pbl}"
+            fi
+
+            if [ "$SKIP_EX" = "true" ] && gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
+              echo "[SKIP] $TAG já existe."
+              continue
+            fi
+
+            while true; do
+              ACTIVE=$(count_active)
+              if [ "$ACTIVE" -lt "$MAX_PAR" ]; then
+                break
+              fi
+              echo "[WAIT] $ACTIVE/$MAX_PAR rodando... aguardando 60s para soltar $TAG"
+              sleep 60
+            done
+
+            echo "[RUN] Disparando $model | $dt | mp=$mp pbl=$pbl ($TAG)"
+            if [ "$model" = "gfs" ]; then
+              gh workflow run 03_run_hindcast_verify.yml -R "$REPO" \
+                -f event_case="$dt" -f run_hours=30 -f mp_physics="$mp" -f pbl_physics="$pbl"
+            elif [ "$model" = "euro" ]; then
+              gh workflow run 04_run_wrf_ifs_forecast.yml -R "$REPO" \
+                -f init_date="$dt" -f run_hours=30 -f mp_physics="$mp" -f pbl_physics="$pbl" \
+                -f use_noaa_sst=true -f verify_glm=true
+            else
+              gh workflow run 05_run_wrf_icon_forecast.yml -R "$REPO" \
+                -f init_date="$dt" -f run_hours=30 -f mp_physics="$mp" -f pbl_physics="$pbl" \
+                -f use_noaa_sst=true -f verify_glm=true
+            fi
+            sleep 15
+          done
+
+          echo "[DONE] Todas as datas que faltavam foram disparadas!"
