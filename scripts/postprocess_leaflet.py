@@ -295,6 +295,30 @@ def _compute_pro_suite(ds, t2, td2, olr, z0, city_ij=None, extract_soundings=Fal
         qv = np.maximum(0.0, np.asarray(ds.variables["QVAPOR"][0], dtype=np.float32))
         th = np.asarray(ds.variables["T"][0], dtype=np.float32) + 300.0
         tk = th * np.power(np.maximum(pres, 100.0) / 100000.0, 0.2854)
+        # Hybrid GOES-19 Band 13 IR: low/mid clouds from 3D QCLOUD/QICE/QSNOW/CLDFRA + deep OLR
+        q_cld = np.zeros_like(tk, dtype=np.float32)
+        has_q = False
+        for _qv, _w in (("QCLOUD", 1.0), ("QICE", 1.0), ("QSNOW", 0.5)):
+            if _qv in ds.variables:
+                q_cld += _w * np.maximum(0.0, np.asarray(ds.variables[_qv][0], dtype=np.float32))
+                has_q = True
+        if has_q:
+            dz_lay = np.maximum(1.0, z_stag[1:] - z_stag[:-1])
+            rho_air = pres / (287.05 * np.maximum(tk, 150.0))
+            cwp = np.sum(q_cld * rho_air * dz_lay, axis=0) * 1000.0
+            cld_mask = q_cld > 1.5e-5
+            if "CLDFRA" in ds.variables:
+                cf = np.asarray(ds.variables["CLDFRA"][0], dtype=np.float32)
+                cld_mask = cld_mask | (cf > 0.25)
+                cwp = np.maximum(cwp, np.max(cf, axis=0) * 28.0)
+            has_cld = np.any(cld_mask, axis=0) & (cwp > 4.0)
+            nz_c = tk.shape[0]
+            k_top = (nz_c - 1) - np.argmax(cld_mask[::-1], axis=0)
+            t_top_c = np.take_along_axis(tk, k_top[None, :, :], axis=0)[0] - 273.15
+            eps = 1.0 - np.exp(-np.maximum(cwp, 0.0) / 35.0)
+            tb_clear = np.float32(26.0)
+            tb_cld = np.where(has_cld, tb_clear * (1.0 - eps) + np.clip(t_top_c, -85.0, 22.0) * eps, tb_clear)
+            ir_sim = np.where(has_cld | (ir_sim < -20.0), np.minimum(ir_sim, tb_cld), tb_clear).astype(np.float32)
 
         k700 = np.argmin(np.abs(pres - 70000.0), axis=0)[None, :, :]
         k500 = np.argmin(np.abs(pres - 50000.0), axis=0)[None, :, :]
@@ -378,7 +402,7 @@ _HOVER_SPECS = {
     "gust":     (0.0, 120.0, "km/h", 0),
     "rain_acc": (0.0, 150.0, "mm", 1),
     "rain_1h":  (0.0, 80.0, "mm/h", 1),
-    "ir_sim":   (-90.0, 20.0, "°C", 1),
+    "ir_sim":   (-90.0, 26.0, "°C", 1),
     "uh25":     (0.0, 250.0, "m²/s²", 0),
     "wdn":      (0.0, 25.0, "m/s", 1),
     "cape":     (0.0, 4500.0, "J/kg", 0),
@@ -633,10 +657,14 @@ def main() -> None:
         (-68.0, (0.78, 0.08, 0.18, 0.96)),
         (-58.0, (0.98, 0.45, 0.08, 0.92)),
         (-48.0, (0.98, 0.88, 0.16, 0.88)),
-        (-38.0, (0.14, 0.82, 0.42, 0.80)),
-        (-28.0, (0.10, 0.62, 0.94, 0.65)),
-        (-20.0, (0.10, 0.62, 0.94, 0.00)),
-    ], -84.0, -20.0)
+        (-38.0, (0.14, 0.82, 0.42, 0.82)),
+        (-28.0, (0.10, 0.62, 0.94, 0.78)),
+        (-20.0, (0.92, 0.95, 0.99, 0.72)),
+        (-5.0,  (0.84, 0.88, 0.93, 0.58)),
+        (10.0,  (0.74, 0.79, 0.85, 0.42)),
+        (19.0,  (0.66, 0.72, 0.78, 0.22)),
+        (24.0,  (0.66, 0.72, 0.78, 0.00)),
+    ], -84.0, 24.0)
 
     lr75_cmap, lr75_norm = _make_rgba_cmap([
         (5.4, (0.99, 0.94, 0.54, 0.00)),
@@ -792,7 +820,7 @@ def main() -> None:
         _save_png(gust,      out_dir / f"gust_{tag}.png",     gust_cmap,   gust_norm,   22.0)
         _save_png(rain_disp, out_dir / f"rain_acc_{tag}.png", rain_cmap,   rain_norm,   0.5)
         _save_png(rain_1h,   out_dir / f"rain_1h_{tag}.png",  rain1h_cmap, rain1h_norm, 0.5,  dpi=140)
-        _save_png(ir_sim,    out_dir / f"ir_sim_{tag}.png",   ir_cmap,     ir_norm,     None, dpi=140, vmax_mask=-20.0)
+        _save_png(ir_sim,    out_dir / f"ir_sim_{tag}.png",   ir_cmap,     ir_norm,     None, dpi=140, vmax_mask=24.0)
         _save_png(uh25,      out_dir / f"uh25_{tag}.png",     uh_cmap,     uh_norm,     15.0, dpi=140)
         if (idx % env_stride == 0) or (idx == n_frames - 1):
             _save_png(wdn,      out_dir / f"wdn_{tag}.png",      wdn_cmap,   wdn_norm,   3.0,   dpi=130)
