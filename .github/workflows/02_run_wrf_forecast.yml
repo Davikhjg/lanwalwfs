@@ -159,4 +159,5 @@ jobs:
             gh release create latest \
               --title "Latest WRF 3km Forecast (Alagoas)" \
               --notes "Auto-updated WRF-ARW 9->3km overlays and city time series."
-          gh release upload latest work/out/* --clobber
+          tar -czf work/layers_bundle.tar.gz -C work/out --exclude="summary.json" .
+          gh release upload latest work/layers_bundle.tar.gz work/out/summary.json --clobber
