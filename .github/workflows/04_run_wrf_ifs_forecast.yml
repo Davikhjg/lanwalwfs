@@ -185,4 +185,13 @@ jobs:
             NOTES="Auto-updated WRF-ARW 9->3km driven by ECMWF IFS 0.1° (~9km) Open Data + NOAA CRW 5km SST."
           fi
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TITLE" --notes "$NOTES"
-          gh release upload "$TAG" work/out/* --clobber
+          if [ "${{ inputs.verify_glm }}" = "true" ]; then
+            tar -czf work/layers_bundle.tar.gz -C work/out --exclude="summary.json" --exclude="hindcast_scorecard.json" --exclude="verify_grids.npz" --exclude="hindcast_*.png" --exclude="verify_wrf_vs_glm.png" .
+            FILES=(work/layers_bundle.tar.gz)
+            for f in work/out/summary.json work/out/hindcast_scorecard.json work/out/verify_grids.npz work/out/hindcast_*.png work/out/verify_wrf_vs_glm.png; do
+              [[ -f "$f" ]] && FILES+=("$f")
+            done
+            gh release upload "$TAG" "${FILES[@]}" --clobber
+          else
+            gh release upload "$TAG" work/out/* --clobber
+          fi
