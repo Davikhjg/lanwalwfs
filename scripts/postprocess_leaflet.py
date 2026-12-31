@@ -37,7 +37,7 @@ def _make_rgba_cmap(stops, vmin, vmax, gamma=1.0):
     return LinearSegmentedColormap.from_list("wrf_rgba", nodes, N=256), norm
 
 
-def _save_png(arr, out_path, cmap, norm, vmin_mask=None, dpi=180):
+def _save_png(arr, out_path, cmap, norm, vmin_mask=None, dpi=180, vmax_mask=None):
     a = np.nan_to_num(arr.astype(np.float32), nan=0.0)
     lo = float(np.min(a)) if a.size else 0.0
     hi = float(np.max(a)) if a.size else 0.0
@@ -47,7 +47,11 @@ def _save_png(arr, out_path, cmap, norm, vmin_mask=None, dpi=180):
     fig = plt.figure(figsize=(6, 5.2), dpi=dpi)
     ax = fig.add_axes([0, 0, 1, 1])
     ax.axis("off")
-    data = np.ma.masked_less(smooth, vmin_mask) if vmin_mask is not None else smooth
+    data = smooth
+    if vmin_mask is not None:
+        data = np.ma.masked_less(data, vmin_mask)
+    if vmax_mask is not None:
+        data = np.ma.masked_greater(data, vmax_mask)
     ax.imshow(data, origin="lower", cmap=cmap, norm=norm, aspect="auto", interpolation="bilinear")
     fig.savefig(out_path, transparent=True, dpi=dpi)
     plt.close(fig)
@@ -267,6 +271,105 @@ def _compute_env_suite(ds, u10, v10, z0):
     except Exception:
         return z0.copy(), z0.copy(), z0.copy(), z0.copy(), z0.copy() - 6.0, z0.copy() + 18.0
 
+
+def _sat_q(tk_arr, p_pa):
+    tc = np.clip(tk_arr - 273.15, -80.0, 55.0)
+    es = 611.2 * np.exp(17.67 * tc / (tc + 243.5))
+    return 0.622 * es / np.maximum(p_pa - es, 100.0)
+
+
+def _compute_pro_suite(ds, t2, td2, olr, z0, city_ij=None, extract_soundings=False):
+    """WRF Pro: IR simulado, Lapse 700-500, DCAPE, LCL, Freezing 0C, UH 2-5km, Downdraft + Skew-T."""
+    ir_sim = np.power(np.maximum(olr, 40.0) / 5.670374e-8, 0.25) - 273.15
+    lcl = np.clip(125.0 * np.maximum(0.0, t2 - td2), 50.0, 4500.0)
+    uh_raw = _get_var(ds, ["UP_HELI_MAX", "UP_HELI_MAX03"], z0)
+    uh25 = np.abs(uh_raw)
+    wdn_raw = _get_var(ds, ["W_DN_MAX"], z0)
+    wdn = np.abs(np.minimum(0.0, wdn_raw))
+    snd_out = {}
+    try:
+        ph = np.asarray(ds.variables["PH"][0], dtype=np.float32) + np.asarray(ds.variables["PHB"][0], dtype=np.float32)
+        z_stag = ph / 9.81
+        z_agl = 0.5 * (z_stag[:-1] + z_stag[1:]) - z_stag[0:1]
+        pres = np.asarray(ds.variables["P"][0], dtype=np.float32) + np.asarray(ds.variables["PB"][0], dtype=np.float32)
+        qv = np.maximum(0.0, np.asarray(ds.variables["QVAPOR"][0], dtype=np.float32))
+        th = np.asarray(ds.variables["T"][0], dtype=np.float32) + 300.0
+        tk = th * np.power(np.maximum(pres, 100.0) / 100000.0, 0.2854)
+
+        k700 = np.argmin(np.abs(pres - 70000.0), axis=0)[None, :, :]
+        k500 = np.argmin(np.abs(pres - 50000.0), axis=0)[None, :, :]
+        t700 = np.take_along_axis(tk, k700, axis=0)[0]
+        t500 = np.take_along_axis(tk, k500, axis=0)[0]
+        z700 = np.take_along_axis(z_agl, k700, axis=0)[0]
+        z500 = np.take_along_axis(z_agl, k500, axis=0)[0]
+        lr75 = np.clip((t700 - t500) / np.maximum((z500 - z700) / 1000.0, 0.5), 0.0, 12.0)
+
+        p_fac = np.power(100000.0 / np.maximum(pres, 1000.0), 0.2854)
+        theta_e = (tk + 2500.0 * qv) * p_fac
+        mid_m = (pres >= 45000.0) & (pres <= 72000.0)
+        te_mid = np.where(mid_m, theta_e, 1e9)
+        k_min = np.argmin(te_mid, axis=0)
+        te_min = np.take_along_axis(theta_e, k_min[None, :, :], axis=0)[0]
+        z_min = np.take_along_axis(z_agl, k_min[None, :, :], axis=0)[0]
+        dz = np.maximum(1.0, np.diff(z_agl, axis=0, prepend=0.0))
+        tp = tk.copy()
+        te_target = te_min[None, :, :]
+        for _ in range(4):
+            qs = _sat_q(tp, pres)
+            f_val = (tp + 2500.0 * qs) * p_fac - te_target
+            tc_c = np.clip(tp - 273.15, -60.0, 50.0)
+            dqs = qs * 4302.6 / np.power(tc_c + 243.5, 2)
+            df = (1.0 + 2500.0 * dqs) * p_fac
+            tp = np.clip(tp - f_val / np.maximum(df, 0.5), 220.0, 330.0)
+        below = (z_agl <= z_min[None, :, :]) & (z_agl <= 5500.0)
+        buoy = np.where(below, np.maximum(0.0, (tk - tp) / np.maximum(tk, 200.0)), 0.0)
+        dcape = np.clip(np.sum(9.81 * buoy * dz, axis=0), 0.0, 3000.0)
+
+        tc3 = tk - 273.15
+        below0 = tc3 <= 0.0
+        has0 = np.any(below0, axis=0)
+        k0 = np.argmax(below0, axis=0)
+        k_lo = np.maximum(0, k0 - 1)
+        t_hi = np.take_along_axis(tc3, k0[None, :, :], axis=0)[0]
+        t_lo = np.take_along_axis(tc3, k_lo[None, :, :], axis=0)[0]
+        z_hi = np.take_along_axis(z_agl, k0[None, :, :], axis=0)[0]
+        z_lo = np.take_along_axis(z_agl, k_lo[None, :, :], axis=0)[0]
+        frac = np.where((t_lo - t_hi) > 0.01, t_lo / np.maximum(t_lo - t_hi, 0.01), 0.0)
+        frzlvl = np.clip(np.where(has0, z_lo + np.clip(frac, 0.0, 1.0) * (z_hi - z_lo), 4800.0), 500.0, 6500.0)
+
+        if extract_soundings and city_ij:
+            u_raw = np.asarray(ds.variables["U"][0], dtype=np.float32)
+            v_raw = np.asarray(ds.variables["V"][0], dtype=np.float32)
+            u3d = 0.5 * (u_raw[:, :, :-1] + u_raw[:, :, 1:])
+            v3d = 0.5 * (v_raw[:, :-1, :] + v_raw[:, 1:, :])
+            levels = (1000, 950, 925, 850, 750, 700, 600, 500, 400, 300, 200)
+            for cname, (ci, cj) in city_ij.items():
+                p_col = pres[:, ci, cj] / 100.0
+                t_col = tc3[:, ci, cj]
+                q_col = np.maximum(1e-6, qv[:, ci, cj])
+                e_col = (q_col * p_col) / (0.622 + 0.378 * q_col)
+                ln_e = np.log(np.maximum(e_col, 0.01) / 6.112)
+                td_col = np.minimum((243.5 * ln_e) / np.maximum(17.67 - ln_e, 0.1), t_col)
+                u_col = u3d[:, ci, cj] * 1.94384
+                v_col = v3d[:, ci, cj] * 1.94384
+                p_sfc = float(p_col[0])
+                prof = []
+                for pl in levels:
+                    if pl > p_sfc + 15.0:
+                        continue
+                    kk = int(np.argmin(np.abs(p_col - pl)))
+                    prof.append([
+                        int(round(float(p_col[kk]))),
+                        round(float(t_col[kk]), 1),
+                        round(float(td_col[kk]), 1),
+                        int(round(float(u_col[kk]))),
+                        int(round(float(v_col[kk]))),
+                    ])
+                snd_out[cname] = prof
+        return ir_sim, lr75, dcape, lcl, frzlvl, uh25, wdn, snd_out
+    except Exception:
+        return ir_sim, z0.copy() + 5.5, z0.copy(), lcl, z0.copy() + 4500.0, uh25, wdn, snd_out
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--work-dir", required=True)
@@ -454,6 +557,71 @@ def main() -> None:
         (26.0, (0.86, 0.15, 0.15, 0.92)),
     ], 10.0, 26.0)
 
+    ir_cmap, ir_norm = _make_rgba_cmap([
+        (-84.0, (0.95, 0.95, 0.98, 1.00)),
+        (-76.0, (0.12, 0.04, 0.18, 0.98)),
+        (-68.0, (0.78, 0.08, 0.18, 0.96)),
+        (-58.0, (0.98, 0.45, 0.08, 0.92)),
+        (-48.0, (0.98, 0.88, 0.16, 0.88)),
+        (-38.0, (0.14, 0.82, 0.42, 0.80)),
+        (-28.0, (0.10, 0.62, 0.94, 0.65)),
+        (-20.0, (0.10, 0.62, 0.94, 0.00)),
+    ], -84.0, -20.0)
+
+    lr75_cmap, lr75_norm = _make_rgba_cmap([
+        (5.4, (0.99, 0.94, 0.54, 0.00)),
+        (5.9, (0.99, 0.88, 0.28, 0.55)),
+        (6.4, (0.98, 0.57, 0.24, 0.78)),
+        (6.9, (0.94, 0.24, 0.22, 0.90)),
+        (7.5, (0.85, 0.20, 0.78, 0.96)),
+        (8.4, (0.58, 0.20, 0.92, 1.00)),
+    ], 5.4, 8.4)
+
+    dcape_cmap, dcape_norm = _make_rgba_cmap([
+        (300.0,  (0.22, 0.74, 0.97, 0.00)),
+        (500.0,  (0.99, 0.88, 0.28, 0.55)),
+        (750.0,  (0.98, 0.57, 0.24, 0.78)),
+        (1000.0, (0.94, 0.24, 0.22, 0.92)),
+        (1300.0, (0.85, 0.20, 0.78, 0.98)),
+        (1650.0, (0.58, 0.20, 0.92, 1.00)),
+    ], 300.0, 1650.0)
+
+    lcl_cmap, lcl_norm = _make_rgba_cmap([
+        (300.0,  (0.08, 0.58, 0.95, 0.80)),
+        (700.0,  (0.08, 0.78, 0.65, 0.78)),
+        (1100.0, (0.52, 0.82, 0.22, 0.76)),
+        (1500.0, (0.98, 0.80, 0.08, 0.80)),
+        (2000.0, (0.98, 0.45, 0.09, 0.86)),
+        (2600.0, (0.86, 0.15, 0.15, 0.92)),
+    ], 300.0, 2600.0)
+
+    frz_cmap, frz_norm = _make_rgba_cmap([
+        (3600.0, (0.58, 0.20, 0.92, 0.92)),
+        (3950.0, (0.23, 0.51, 0.96, 0.86)),
+        (4250.0, (0.02, 0.71, 0.83, 0.80)),
+        (4550.0, (0.13, 0.77, 0.37, 0.75)),
+        (4850.0, (0.98, 0.80, 0.08, 0.76)),
+        (5150.0, (0.98, 0.45, 0.09, 0.82)),
+    ], 3600.0, 5150.0)
+
+    uh_cmap, uh_norm = _make_rgba_cmap([
+        (15.0,  (0.22, 0.74, 0.97, 0.00)),
+        (25.0,  (0.13, 0.82, 0.45, 0.62)),
+        (45.0,  (0.98, 0.84, 0.14, 0.84)),
+        (75.0,  (0.98, 0.45, 0.09, 0.94)),
+        (110.0, (0.94, 0.18, 0.22, 0.98)),
+        (160.0, (0.88, 0.25, 0.98, 1.00)),
+    ], 15.0, 160.0)
+
+    wdn_cmap, wdn_norm = _make_rgba_cmap([
+        (3.0,  (0.22, 0.74, 0.97, 0.00)),
+        (5.0,  (0.22, 0.74, 0.97, 0.58)),
+        (7.5,  (0.98, 0.84, 0.14, 0.80)),
+        (10.5, (0.98, 0.45, 0.09, 0.92)),
+        (14.0, (0.94, 0.18, 0.22, 0.98)),
+        (18.0, (0.88, 0.25, 0.98, 1.00)),
+    ], 3.0, 18.0)
+
     with nc.Dataset(files[0]) as d0:
         lats = np.array(d0.variables["XLAT"][0], dtype=np.float32)
         lons = np.array(d0.variables["XLONG"][0], dtype=np.float32)
@@ -470,7 +638,12 @@ def main() -> None:
 
     frames = []
     cities_out = {c: [] for c in CITIES}
+    soundings_out = {c: [] for c in CITIES}
     regions_out = {r: [] for r in REGIONS}
+    n_frames = len(files)
+    env_stride = 1
+    while (8 * n_frames + 19 * ((n_frames + env_stride - 1) // env_stride)) > 940:
+        env_stride += 1
     prev_rain = None
     rain_hist = []
     rain_f3 = None
@@ -529,26 +702,34 @@ def main() -> None:
                 v_fl = np.maximum(v_fl, fl * 60.0)
 
         tag = f"f{idx:03d}"
-        _save_png(refd, out_dir / f"refd_max_{tag}.png", refd_cmap, refd_norm, 16.0)
-        _save_png(lpi,  out_dir / f"lpi_{tag}.png",      lpi_cmap,  lpi_norm,  0.08)
-        _save_png(wup,  out_dir / f"wup_{tag}.png",      wup_cmap,  wup_norm,  6.5)
-        _save_png(gust, out_dir / f"gust_{tag}.png",     gust_cmap, gust_norm, 22.0)
-        _save_png(rain_disp, out_dir / f"rain_acc_{tag}.png", rain_cmap,  rain_norm,  0.5)
-        _save_png(cape,      out_dir / f"cape_{tag}.png",     cape_cmap,  cape_norm,  300.0, dpi=140)
-        _save_png(mucape,    out_dir / f"mucape_{tag}.png",   cape_cmap,  cape_norm,  300.0, dpi=140)
-        _save_png(mlcin,     out_dir / f"mlcin_{tag}.png",    cin_cmap,   cin_norm,   10.0,  dpi=140)
-        _save_png(sbcin,     out_dir / f"sbcin_{tag}.png",    cin_cmap,   cin_norm,   10.0,  dpi=140)
-        _save_png(t2,        out_dir / f"t2_{tag}.png",       t2_cmap,    t2_norm,    None,  dpi=140)
-        _save_png(td2,       out_dir / f"td2_{tag}.png",      td2_cmap,   td2_norm,   None,  dpi=140)
-        _save_png(conv,      out_dir / f"conv_{tag}.png",     conv_cmap,  conv_norm,  1.0,   dpi=150)
-        _save_png(graup,     out_dir / f"graup_{tag}.png",    graup_cmap,  graup_norm,  0.25)
+        _save_png(refd,      out_dir / f"refd_max_{tag}.png", refd_cmap,   refd_norm,   16.0)
+        _save_png(lpi,       out_dir / f"lpi_{tag}.png",      lpi_cmap,    lpi_norm,    0.08)
+        _save_png(wup,       out_dir / f"wup_{tag}.png",      wup_cmap,    wup_norm,    6.5)
+        _save_png(gust,      out_dir / f"gust_{tag}.png",     gust_cmap,   gust_norm,   22.0)
+        _save_png(rain_disp, out_dir / f"rain_acc_{tag}.png", rain_cmap,   rain_norm,   0.5)
         _save_png(rain_1h,   out_dir / f"rain_1h_{tag}.png",  rain1h_cmap, rain1h_norm, 0.5,  dpi=140)
-        _save_png(shear_03,  out_dir / f"shear_03_{tag}.png", shear_cmap,  shear_norm,  15.0, dpi=130)
-        _save_png(shear_06,  out_dir / f"shear_06_{tag}.png", shear_cmap,  shear_norm,  15.0, dpi=130)
-        _save_png(pwat,      out_dir / f"pwat_{tag}.png",     pwat_cmap,   pwat_norm,   None, dpi=130)
-        _save_png(dthetae,   out_dir / f"dthetae_{tag}.png",  dte_cmap,    dte_norm,    10.0, dpi=130)
-        _save_png(t500,      out_dir / f"t500_{tag}.png",     t500_cmap,   t500_norm,   None, dpi=120)
-        _save_png(t850,      out_dir / f"t850_{tag}.png",     t850_cmap,   t850_norm,   None, dpi=120)
+        _save_png(ir_sim,    out_dir / f"ir_sim_{tag}.png",   ir_cmap,     ir_norm,     None, dpi=140, vmax_mask=-20.0)
+        _save_png(uh25,      out_dir / f"uh25_{tag}.png",     uh_cmap,     uh_norm,     15.0, dpi=140)
+        if (idx % env_stride == 0) or (idx == n_frames - 1):
+            _save_png(wdn,      out_dir / f"wdn_{tag}.png",      wdn_cmap,   wdn_norm,   3.0,   dpi=130)
+            _save_png(cape,     out_dir / f"cape_{tag}.png",     cape_cmap,  cape_norm,  300.0, dpi=130)
+            _save_png(mucape,   out_dir / f"mucape_{tag}.png",   cape_cmap,  cape_norm,  300.0, dpi=130)
+            _save_png(mlcin,    out_dir / f"mlcin_{tag}.png",    cin_cmap,   cin_norm,   10.0,  dpi=130)
+            _save_png(sbcin,    out_dir / f"sbcin_{tag}.png",    cin_cmap,   cin_norm,   10.0,  dpi=130)
+            _save_png(t2,       out_dir / f"t2_{tag}.png",       t2_cmap,    t2_norm,    None,  dpi=130)
+            _save_png(td2,      out_dir / f"td2_{tag}.png",      td2_cmap,   td2_norm,   None,  dpi=130)
+            _save_png(conv,     out_dir / f"conv_{tag}.png",     conv_cmap,  conv_norm,  1.0,   dpi=140)
+            _save_png(graup,    out_dir / f"graup_{tag}.png",    graup_cmap, graup_norm, 0.25,  dpi=140)
+            _save_png(shear_03, out_dir / f"shear_03_{tag}.png", shear_cmap, shear_norm, 15.0,  dpi=125)
+            _save_png(shear_06, out_dir / f"shear_06_{tag}.png", shear_cmap, shear_norm, 15.0,  dpi=125)
+            _save_png(pwat,     out_dir / f"pwat_{tag}.png",     pwat_cmap,  pwat_norm,  None,  dpi=125)
+            _save_png(dthetae,  out_dir / f"dthetae_{tag}.png",  dte_cmap,   dte_norm,   10.0,  dpi=125)
+            _save_png(t500,     out_dir / f"t500_{tag}.png",     t500_cmap,  t500_norm,  None,  dpi=120)
+            _save_png(t850,     out_dir / f"t850_{tag}.png",     t850_cmap,  t850_norm,  None,  dpi=120)
+            _save_png(lr75,     out_dir / f"lr75_{tag}.png",     lr75_cmap,  lr75_norm,  5.4,   dpi=125)
+            _save_png(dcape,    out_dir / f"dcape_{tag}.png",    dcape_cmap, dcape_norm, 300.0, dpi=125)
+            _save_png(lcl,      out_dir / f"lcl_{tag}.png",      lcl_cmap,   lcl_norm,   None,  dpi=125)
+            _save_png(frzlvl,   out_dir / f"frzlvl_{tag}.png",   frz_cmap,   frz_norm,   None,  dpi=125)
         frames.append({"fhr": fhr, "utc": utc, "tag": tag})
 
         ny, nx = lats.shape
@@ -572,7 +753,16 @@ def main() -> None:
                 "sbcin_jkg":    round(float(sbcin[ci, cj]), 0),
                 "wspd10_kmh":   round(float(np.hypot(u10[ci, cj], v10[ci, cj]) * 3.6), 1),
                 "wdir10_deg":   round(float((np.degrees(np.arctan2(-u10[ci, cj], -v10[ci, cj])) + 360.0) % 360.0), 0),
+                "ir_min_c":     round(float(np.min(ir_sim[i0:i1, j0:j1])), 1),
+                "lr75_ckm":     round(float(lr75[ci, cj]), 2),
+                "dcape_jkg":    round(float(dcape[ci, cj]), 0),
+                "lcl_m":        round(float(lcl[ci, cj]), 0),
+                "frzlvl_m":     round(float(frzlvl[ci, cj]), 0),
+                "uh25_m2s2":    round(float(np.max(uh25[i0:i1, j0:j1])), 1),
+                "wdn_ms":       round(float(np.max(wdn[i0:i1, j0:j1])), 1),
             })
+            if _want_snd and cname in _frame_snd:
+                soundings_out[cname].append({"fhr": fhr, "utc": utc, "p_t_td_u_v": _frame_snd[cname]})
 
         for rname, m in reg_masks.items():
             if not np.any(m):
@@ -616,8 +806,10 @@ def main() -> None:
             }
             for rname, m in reg_masks.items() if np.any(m)
         },
+        "env_stride": env_stride,
         "regions": regions_out,
         "cities": cities_out,
+        "soundings": soundings_out,
     }
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print(f"[OK] {len(frames)} quadros Doppler suaves (30m) + LPI calibrado salvos em {out_dir}")
