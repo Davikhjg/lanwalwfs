@@ -512,6 +512,8 @@ def main() -> None:
             td2 = _compute_td2(ds, t2, z0)
             conv = _compute_conv10(u10, v10)
             graup = _compute_graupel_path(ds, z0)
+            rain_1h = rain_step
+            shear_03, shear_06, pwat, dthetae, t500, t850 = _compute_env_suite(ds, u10, v10, z0)
             prev_rain = rain_tot.copy()
             fl = np.maximum(0.0, _get_var(ds, ["IC_FLASHRATE", "ic_flashrate"], z0)) +                  np.maximum(0.0, _get_var(ds, ["CG_FLASHRATE", "cg_flashrate"], z0))
 
