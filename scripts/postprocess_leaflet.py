@@ -370,6 +370,76 @@ def _compute_pro_suite(ds, t2, td2, olr, z0, city_ij=None, extract_soundings=Fal
     except Exception:
         return ir_sim, z0.copy() + 5.5, z0.copy(), lcl, z0.copy() + 4500.0, uh25, wdn, snd_out
 
+
+_HOVER_SPECS = {
+    "refd_max": (0.0, 75.0, "dBZ", 1),
+    "lpi":      (0.0, 12.0, "J/kg", 2),
+    "wup":      (0.0, 40.0, "m/s", 1),
+    "gust":     (0.0, 120.0, "km/h", 0),
+    "rain_acc": (0.0, 150.0, "mm", 1),
+    "rain_1h":  (0.0, 80.0, "mm/h", 1),
+    "ir_sim":   (-90.0, 20.0, "°C", 1),
+    "uh25":     (0.0, 250.0, "m²/s²", 0),
+    "wdn":      (0.0, 25.0, "m/s", 1),
+    "cape":     (0.0, 4500.0, "J/kg", 0),
+    "mucape":   (0.0, 5000.0, "J/kg", 0),
+    "mlcin":    (0.0, 300.0, "J/kg", 0),
+    "sbcin":    (0.0, 300.0, "J/kg", 0),
+    "t2":       (10.0, 45.0, "°C", 1),
+    "td2":      (5.0, 30.0, "°C", 1),
+    "conv":     (0.0, 25.0, "10⁻⁴/s", 1),
+    "graup":    (0.0, 20.0, "kg/m²", 2),
+    "shear_03": (0.0, 60.0, "kt", 0),
+    "shear_06": (0.0, 70.0, "kt", 0),
+    "pwat":     (10.0, 75.0, "mm", 1),
+    "dthetae":  (0.0, 40.0, "K", 1),
+    "t500":     (-18.0, 0.0, "°C", 1),
+    "t850":     (5.0, 28.0, "°C", 1),
+    "lr75":     (4.0, 10.0, "°C/km", 2),
+    "dcape":    (0.0, 2000.0, "J/kg", 0),
+    "lcl":      (0.0, 3500.0, "m", 0),
+    "frzlvl":   (2500.0, 5500.0, "m", 0),
+}
+
+_CUBE_PLEVS = np.array([1000, 950, 925, 900, 850, 800, 700, 600, 500, 400, 300, 250, 200], dtype=np.float32)
+
+def _extract_sounding_cube_frame(ds, stride=4):
+    """Extract (4, 13, ny_s, nx_s) int16 (x10) T_c, Td_c, U_ms, V_ms on standard pressure levels."""
+    pres = (np.asarray(ds.variables["P"][0], dtype=np.float32) + np.asarray(ds.variables["PB"][0], dtype=np.float32))[:, ::stride, ::stride] / 100.0
+    th = (np.asarray(ds.variables["T"][0], dtype=np.float32) + 300.0)[:, ::stride, ::stride]
+    tk = th * np.power(np.maximum(pres, 1.0) / 1000.0, 0.2854)
+    tc = tk - 273.15
+    qv = np.maximum(1e-6, np.asarray(ds.variables["QVAPOR"][0], dtype=np.float32)[:, ::stride, ::stride])
+    e_hpa = np.maximum(1e-4, qv * pres / (0.622 + qv))
+    ln_e = np.log(e_hpa / 6.112)
+    tdc = np.minimum(tc, (243.5 * ln_e) / np.maximum(17.67 - ln_e, 0.1))
+    u_raw = np.asarray(ds.variables["U"][0], dtype=np.float32)
+    v_raw = np.asarray(ds.variables["V"][0], dtype=np.float32)
+    u = (0.5 * (u_raw[:, :, :-1] + u_raw[:, :, 1:]))[:, ::stride, ::stride]
+    v = (0.5 * (v_raw[:, :-1, :] + v_raw[:, 1:, :]))[:, ::stride, ::stride]
+
+    nz, ny_s, nx_s = pres.shape
+    nl = len(_CUBE_PLEVS)
+    out = np.full((4, nl, ny_s, nx_s), -32768, dtype=np.int16)
+    p_sfc = pres[0]
+    for li, p_tgt in enumerate(_CUBE_PLEVS):
+        k = np.argmin(np.abs(pres - p_tgt), axis=0)[None, :, :]
+        p_near = np.take_along_axis(pres, k, axis=0)[0]
+        valid = (p_tgt <= p_sfc + 15.0) & (np.abs(p_near - p_tgt) <= 85.0)
+        for vi, arr in enumerate((tc, tdc, u, v)):
+            val = np.take_along_axis(arr, k, axis=0)[0]
+            q = np.clip(np.rint(val * 10.0), -32000, 32000).astype(np.int16)
+            out[vi, li] = np.where(valid, q, np.int16(-32768))
+    return out
+
+def _quantize_hover_u8(arr2d, vmin, vmax, stride=2):
+    sub = np.asarray(arr2d[::stride, ::stride], dtype=np.float32)
+    bad = ~np.isfinite(sub)
+    scaled = np.clip((sub - vmin) / max(vmax - vmin, 1e-6), 0.0, 1.0)
+    q = np.rint(1.0 + scaled * 254.0).astype(np.uint8)
+    q[bad] = 0
+    return q
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--work-dir", required=True)
@@ -639,6 +709,8 @@ def main() -> None:
     frames = []
     cities_out = {c: [] for c in CITIES}
     soundings_out = {c: [] for c in CITIES}
+    hover_buf = {k: [] for k in _HOVER_SPECS}
+    snd_cube_frames, snd_cube_tags, snd_cube_fhrs, snd_cube_utcs = [], [], [], []
     regions_out = {r: [] for r in REGIONS}
     n_frames = len(files)
     env_stride = 1
@@ -691,6 +763,14 @@ def main() -> None:
             ir_sim, lr75, dcape, lcl, frzlvl, uh25, wdn, _frame_snd = _compute_pro_suite(
                 ds, t2, td2, olr, z0, city_ij=city_ij, extract_soundings=_want_snd
             )
+            if _want_snd:
+                try:
+                    snd_cube_frames.append(_extract_sounding_cube_frame(ds, stride=4))
+                    snd_cube_tags.append(f'f{idx:03d}')
+                    snd_cube_fhrs.append(float(fhr))
+                    snd_cube_utcs.append(utc)
+                except Exception as _ce:
+                    print(f'[WARN] sounding cube frame {idx}: {_ce}')
             prev_rain = rain_tot.copy()
             fl = np.maximum(0.0, _get_var(ds, ["IC_FLASHRATE", "ic_flashrate"], z0)) +                  np.maximum(0.0, _get_var(ds, ["CG_FLASHRATE", "cg_flashrate"], z0))
 
@@ -735,6 +815,16 @@ def main() -> None:
             _save_png(lcl,      out_dir / f"lcl_{tag}.png",      lcl_cmap,   lcl_norm,   None,  dpi=125)
             _save_png(frzlvl,   out_dir / f"frzlvl_{tag}.png",   frz_cmap,   frz_norm,   None,  dpi=125)
         frames.append({"fhr": fhr, "utc": utc, "tag": tag})
+        _frame_fields = {
+            "refd_max": refd, "lpi": lpi, "wup": wup, "gust": gust, "rain_acc": rain_disp,
+            "rain_1h": rain_1h, "ir_sim": ir_sim, "uh25": uh25, "wdn": wdn,
+            "cape": cape, "mucape": mucape, "mlcin": mlcin, "sbcin": sbcin,
+            "t2": t2, "td2": td2, "conv": conv, "graup": graup,
+            "shear_03": shear_03, "shear_06": shear_06, "pwat": pwat, "dthetae": dthetae,
+            "t500": t500, "t850": t850, "lr75": lr75, "dcape": dcape, "lcl": lcl, "frzlvl": frzlvl,
+        }
+        for _hk, (_vmin, _vmax, _unit, _dec) in _HOVER_SPECS.items():
+            hover_buf[_hk].append(_quantize_hover_u8(_frame_fields[_hk], _vmin, _vmax, stride=2))
 
         ny, nx = lats.shape
         for cname, (ci, cj) in city_ij.items():
@@ -794,6 +884,28 @@ def main() -> None:
         max_lpi_day=v_lpi_day, max_lpi_night=v_lpi_night,
         max_gust=v_gust, max_flash_min=v_fl, total_rain=rain_acc,
     )
+    _ftags = [f["tag"] for f in frames]
+    for _hk, (_vmin, _vmax, _unit, _dec) in _HOVER_SPECS.items():
+        if hover_buf[_hk]:
+            _stack = np.stack(hover_buf[_hk], axis=0)
+            _hdr = json.dumps({
+                "ny": int(_stack.shape[1]), "nx": int(_stack.shape[2]),
+                "vmin": _vmin, "vmax": _vmax, "unit": _unit, "dec": _dec,
+                "bounds": bounds, "tags": _ftags,
+            }).encode("utf-8") + b"\n"
+            (out_dir / f"grid_{_hk}.bin").write_bytes(_hdr + _stack.tobytes())
+    if snd_cube_frames:
+        _sc = np.stack(snd_cube_frames, axis=0)
+        np.savez_compressed(
+            out_dir / "soundings_cube.npz",
+            lats=lats[::4, ::4].astype(np.float32),
+            lons=lons[::4, ::4].astype(np.float32),
+            plevs=_CUBE_PLEVS.astype(np.int16),
+            tags=np.array(snd_cube_tags),
+            fhrs=np.array(snd_cube_fhrs, dtype=np.float32),
+            utcs=np.array(snd_cube_utcs),
+            T=_sc[:, 0], Td=_sc[:, 1], U=_sc[:, 2], V=_sc[:, 3],
+        )
     summary = {
         "init_date": args.init_date,
         "run_hours": args.run_hours,
@@ -814,6 +926,8 @@ def main() -> None:
         "regions": regions_out,
         "cities": cities_out,
         "soundings": soundings_out,
+        "has_hover_grids": True,
+        "has_sounding_cube": bool(snd_cube_frames),
     }
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print(f"[OK] {len(frames)} quadros Doppler suaves (30m) + LPI calibrado salvos em {out_dir}")
