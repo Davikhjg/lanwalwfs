@@ -366,7 +366,7 @@ def _compute_pro_suite(ds, t2, td2, olr, z0, city_ij=None, extract_soundings=Fal
             v_raw = np.asarray(ds.variables["V"][0], dtype=np.float32)
             u3d = 0.5 * (u_raw[:, :, :-1] + u_raw[:, :, 1:])
             v3d = 0.5 * (v_raw[:, :-1, :] + v_raw[:, 1:, :])
-            levels = (1000, 950, 925, 850, 750, 700, 600, 500, 400, 300, 200)
+            levels = (1000, 950, 925, 850, 750, 700, 600, 500, 400, 300, 250, 200, 150, 100)
             for cname, (ci, cj) in city_ij.items():
                 p_col = pres[:, ci, cj] / 100.0
                 t_col = tc3[:, ci, cj]
@@ -425,7 +425,7 @@ _HOVER_SPECS = {
     "frzlvl":   (2500.0, 5500.0, "m", 0),
 }
 
-_CUBE_PLEVS = np.array([1000, 950, 925, 900, 850, 800, 700, 600, 500, 400, 300, 250, 200], dtype=np.float32)
+_CUBE_PLEVS = np.array([1000, 950, 925, 900, 850, 800, 700, 600, 500, 400, 300, 250, 200, 150, 100], dtype=np.float32)
 
 def _extract_sounding_cube_frame(ds, stride=4):
     """Extract (4, 13, ny_s, nx_s) int16 (x10) T_c, Td_c, U_ms, V_ms on standard pressure levels."""
