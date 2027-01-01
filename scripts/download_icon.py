@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Download DWD ICON Global (13 km, v1 Open Data), regrid to NEB 0.125 deg via CDO, and prep GRIB2 for WPS ungrib."""
 import argparse
-import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -11,11 +11,11 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+# Source Coop (AWS us-west-2) first: faster from GitHub Actions runners and avoids opendata.dwd.de 503s.
 BASES = [
-    "https://opendata.dwd.de/weather/nwp/v1/m/icon",
     "https://s3.us-west-2.amazonaws.com/us-west-2.opendata.source.coop/bkr/icon/icon",
+    "https://opendata.dwd.de/weather/nwp/v1/m/icon",
 ]
-BASE = BASES[0]
 GRID_XML_URL = "http://icon-downloads.mpimet.mpg.de/dwd_grids.xml"
 UA = {"User-Agent": "Alagoas-WRF-ICON/1.0"}
 
@@ -48,21 +48,28 @@ yinc     = 0.125
 """
 
 
-def _http_get(url: str, dest: Path, retries: int = 6) -> None:
+def _http_get(url_or_rel: str, dest: Path, primary_base: str | None = None, retries: int = 3) -> None:
+    if url_or_rel.startswith("http://") or url_or_rel.startswith("https://"):
+        urls = [url_or_rel]
+    else:
+        ordered = [primary_base] + [b for b in BASES if b != primary_base] if primary_base else list(BASES)
+        urls = [f"{b}{url_or_rel}" for b in ordered]
+
     last_err = None
-    for attempt in range(1, retries + 1):
-        try:
-            req = urllib.request.Request(url, headers=UA)
-            with urllib.request.urlopen(req, timeout=45) as r:
-                data = r.read()
-            if len(data) < 64:
-                raise RuntimeError(f"Short read ({len(data)} bytes) for {url}")
-            dest.write_bytes(data)
-            return
-        except Exception as e:
-            last_err = e
-            time.sleep(2 * attempt)
-    raise RuntimeError(f"Failed downloading {url}: {last_err}")
+    for url in urls:
+        for attempt in range(1, retries + 1):
+            try:
+                req = urllib.request.Request(url, headers=UA)
+                with urllib.request.urlopen(req, timeout=25) as r:
+                    data = r.read()
+                if len(data) < 64:
+                    raise RuntimeError(f"Short read ({len(data)} bytes) for {url}")
+                dest.write_bytes(data)
+                return
+            except Exception as e:
+                last_err = e
+                time.sleep(1.5 * attempt)
+    raise RuntimeError(f"Failed downloading {url_or_rel} across mirrors: {last_err}")
 
 
 def _url_exists(url: str) -> bool:
@@ -81,7 +88,7 @@ def _run_token(dt: datetime) -> str:
 def _cycle_available(base_url: str, dt: datetime, run_hours: int) -> bool:
     rtok = _run_token(dt)
     p_sfc = f"{base_url}/p/T_2M/r/{rtok}/s/PT{run_hours:03d}H00M.grib2"
-    p_pl  = f"{base_url}/p/T/lvt1/100/lv1/50000/r/{rtok}/s/PT{run_hours:03d}H00M.grib2"
+    p_pl = f"{base_url}/p/T/lvt1/100/lv1/50000/r/{rtok}/s/PT{run_hours:03d}H00M.grib2"
     return _url_exists(p_sfc) and _url_exists(p_pl)
 
 
@@ -91,7 +98,7 @@ def resolve_cycle(init_arg: str, run_hours: int) -> tuple[datetime, str]:
         for base_url in BASES:
             if _cycle_available(base_url, dt, run_hours):
                 return dt, base_url
-        raise RuntimeError(f"ICON cycle {init_arg} (f{run_hours:03d}) not found on DWD or Source Coop archive.")
+        raise RuntimeError(f"ICON cycle {init_arg} (f{run_hours:03d}) not found on Source Coop or DWD.")
     now = datetime.now(timezone.utc)
     base_h = (now.hour // 12) * 12
     cand = now.replace(hour=base_h, minute=0, second=0, microsecond=0)
@@ -100,7 +107,7 @@ def resolve_cycle(init_arg: str, run_hours: int) -> tuple[datetime, str]:
             if _cycle_available(base_url, cand, run_hours):
                 return cand, base_url
         cand -= timedelta(hours=12)
-    raise RuntimeError("No complete ICON 00Z/12Z cycle found on opendata.dwd.de or Source Coop archive.")
+    raise RuntimeError("No complete ICON 00Z/12Z cycle found on Source Coop or opendata.dwd.de.")
 
 
 def _find_grid_url() -> str:
@@ -113,7 +120,7 @@ def _find_grid_url() -> str:
     return "http://icon-downloads.mpimet.mpg.de/grids/public/edzw/icon_grid_0026_R03B07_G.nc"
 
 
-def ensure_weights(cache_dir: Path, sample_url: str) -> tuple[Path, Path, Path]:
+def ensure_weights(cache_dir: Path, sample_rel: str, primary_base: str) -> tuple[Path, Path, tuple[Path, Path]]:
     cache_dir.mkdir(parents=True, exist_ok=True)
     target_txt = cache_dir / "target_neb.txt"
     target_txt.write_text(TARGET_GRID_TXT, encoding="utf-8")
@@ -132,33 +139,29 @@ def ensure_weights(cache_dir: Path, sample_url: str) -> tuple[Path, Path, Path]:
             else:
                 _http_get(gurl, grid_nc)
         sample_f = cache_dir / "sample_t2m.grib2"
-        _http_get(sample_url, sample_f)
-        print(f"[ICON] Generating NEB 0.125 deg CDO weights (gencon + gennn)...", file=sys.stderr)
+        _http_get(sample_rel, sample_f, primary_base=primary_base)
+        print("[ICON] Generating NEB 0.125 deg CDO weights (gencon + gennn)...", file=sys.stderr)
         subprocess.run(["cdo", "-s", f"gencon,{target_txt}", f"-setgrid,{grid_nc}", str(sample_f), str(weights_con)], check=True)
-        subprocess.run(["cdo", "-s", f"gennn,{target_txt}",  f"-setgrid,{grid_nc}", str(sample_f), str(weights_nn)], check=True)
+        subprocess.run(["cdo", "-s", f"gennn,{target_txt}", f"-setgrid,{grid_nc}", str(sample_f), str(weights_nn)], check=True)
         sample_f.unlink(missing_ok=True)
     return target_txt, grid_nc, (weights_con, weights_nn)
 
-def _process_one(task: tuple, target_txt: Path, grid_nc: Path, weights_pair: tuple, tmp_dir: Path) -> Path:
-    idx, url, kind, meta = task
+
+def _cdo_and_pack(raw_f: Path, kind: str, meta, target_txt: Path, grid_nc: Path, weights_pair: tuple[Path, Path], out_f: Path) -> Path:
     weights_con, weights_nn = weights_pair
     weights_nc = weights_nn if kind in ("inv", "fr_land") else weights_con
-    raw_f = tmp_dir / f"raw_{idx:04d}.grib2"
-    rem_f = tmp_dir / f"rem_{idx:04d}.grib2"
-    out_f = tmp_dir / f"out_{idx:04d}.grib2"
-    _http_get(url, raw_f)
+    rem_f = out_f.with_suffix(".rem.grib2")
 
     if kind == "w_so":
         top_cm, bot_cm, thick_mm = meta
         expr = f"-setrtoc,-1e9,0.03,0.03 -setrtoc,0.48,1e9,0.48 -divc,{thick_mm}"
-        cmd = [
+        subprocess.run([
             "cdo", "-s", "-f", "grb2",
             *expr.split(),
             f"-remap,{target_txt},{weights_nc}",
             f"-setgrid,{grid_nc}",
             str(raw_f), str(rem_f),
-        ]
-        subprocess.run(cmd, check=True, stderr=subprocess.DEVNULL)
+        ], check=True, stderr=subprocess.DEVNULL)
         subprocess.run([
             "grib_set", "-r", "-s",
             f"packingType=grid_simple,discipline=2,parameterCategory=3,parameterNumber=20,"
@@ -203,11 +206,7 @@ def _process_one(task: tuple, target_txt: Path, grid_nc: Path, weights_pair: tup
             f"-setgrid,{grid_nc}",
             str(raw_f), str(rem_f),
         ], check=True, stderr=subprocess.DEVNULL)
-        set_args = "packingType=grid_simple"
-        if kind in ("inv", "fr_land"):
-            step_h = meta
-            set_args += f",stepUnits=1,forecastTime={step_h}"
-        subprocess.run(["grib_set", "-r", "-s", set_args, str(rem_f), str(out_f)], check=True)
+        subprocess.run(["grib_set", "-r", "-s", "packingType=grid_simple", str(rem_f), str(out_f)], check=True)
 
     raw_f.unlink(missing_ok=True)
     rem_f.unlink(missing_ok=True)
@@ -229,45 +228,103 @@ def main() -> None:
     rtok = _run_token(dt0)
     print(f"[ICON] Resolved cycle {init_str} UTC from {base}", file=sys.stderr)
 
-    sample_url = f"{base}/p/T_2M/r/{rtok}/s/PT000H00M.grib2"
-    target_txt, grid_nc, weights_nc = ensure_weights(Path(args.cache_dir), sample_url)
+    sample_rel = f"/p/T_2M/r/{rtok}/s/PT000H00M.grib2"
+    target_txt, grid_nc, weights_nc = ensure_weights(Path(args.cache_dir), sample_rel, base)
 
-    steps = list(range(0, args.run_hours + 1, 3))
-    for fhr in steps:
-        t0_step = time.time()
-        tasks = []
-        idx = 0
-        st = f"PT{fhr:03d}H00M.grib2"
-        for pv in PVARS:
-            for lev in PLEVS:
-                tasks.append((idx, f"{base}/p/{pv}/lvt1/100/lv1/{lev}/r/{rtok}/s/{st}", "fi" if pv == "FI" else "std", None))
-                idx += 1
-        for sv in SFC_VARS:
-            tasks.append((idx, f"{base}/p/{sv}/r/{rtok}/s/{st}", "std", None))
-            idx += 1
+    # Download and regrid invariant fields (FR_LAND, HSURF) ONCE for the entire run
+    inv_dir = Path(tempfile.mkdtemp(prefix="icon_inv_"))
+    inv_base_files: list[Path] = []
+    try:
         for iv in INV_VARS:
-            tasks.append((idx, f"{base}/p/{iv}/r/{rtok}/s/PT000H00M.grib2", "fr_land" if iv == "FR_LAND" else "inv", fhr))
-            idx += 1
-        for lv_m, tc, bc in SOIL_T:
-            tasks.append((idx, f"{base}/p/T_SO/lvt1/106/lv1/{lv_m}/r/{rtok}/s/{st}", "t_so", (tc, bc)))
-            idx += 1
-        for lv_m, tc, bc, thick in SOIL_W:
-            tasks.append((idx, f"{base}/p/W_SO/lvt1/106/lv1/{lv_m}/r/{rtok}/s/{st}", "w_so", (tc, bc, thick)))
-            idx += 1
+            raw_inv = inv_dir / f"raw_{iv}.grib2"
+            out_inv = inv_dir / f"base_{iv}.grib2"
+            _http_get(f"/p/{iv}/r/{rtok}/s/PT000H00M.grib2", raw_inv, primary_base=base)
+            _cdo_and_pack(raw_inv, "fr_land" if iv == "FR_LAND" else "inv", None, target_txt, grid_nc, weights_nc, out_inv)
+            inv_base_files.append(out_inv)
 
-        step_file = out_dir / f"icon.f{fhr:03d}.grib2"
-        with tempfile.TemporaryDirectory() as td:
-            td_path = Path(td)
-            done_files = []
-            with ThreadPoolExecutor(max_workers=4) as pool:
-                futs = [pool.submit(_process_one, t, target_txt, grid_nc, weights_nc, td_path) for t in tasks]
-                for fut in as_completed(futs):
-                    done_files.append(fut.result())
-            done_files.sort()
-            with step_file.open("wb") as fout:
-                for df in done_files:
-                    fout.write(df.read_bytes())
-        print(f"[ICON] f{fhr:03d}: {len(tasks)} fields -> {step_file.stat().st_size/1e6:.1f} MB in {time.time()-t0_step:.1f}s", file=sys.stderr)
+        steps = list(range(0, args.run_hours + 1, 3))
+        for fhr in steps:
+            t0_step = time.time()
+            st = f"PT{fhr:03d}H00M.grib2"
+            step_file = out_dir / f"icon.f{fhr:03d}.grib2"
+
+            with tempfile.TemporaryDirectory() as td:
+                td_path = Path(td)
+
+                # 1) Build download list (100 fields; invariants already cached)
+                dl_jobs: list[tuple[str, Path]] = []
+                pl_groups: dict[str, list[Path]] = {pv: [] for pv in PVARS}
+                for pv in PVARS:
+                    for lev in PLEVS:
+                        p = td_path / f"pl_{pv}_{lev}.grib2"
+                        pl_groups[pv].append(p)
+                        dl_jobs.append((f"/p/{pv}/lvt1/100/lv1/{lev}/r/{rtok}/s/{st}", p))
+
+                single_jobs: list[tuple[str, Path, str, object]] = []
+                for sv in SFC_VARS:
+                    p = td_path / f"sfc_{sv}.grib2"
+                    dl_jobs.append((f"/p/{sv}/r/{rtok}/s/{st}", p))
+                    single_jobs.append((f"sfc_{sv}", p, "std", None))
+                for lv_m, tc, bc in SOIL_T:
+                    p = td_path / f"tso_{tc}_{bc}.grib2"
+                    dl_jobs.append((f"/p/T_SO/lvt1/106/lv1/{lv_m}/r/{rtok}/s/{st}", p))
+                    single_jobs.append((f"tso_{tc}_{bc}", p, "t_so", (tc, bc)))
+                for lv_m, tc, bc, thick in SOIL_W:
+                    p = td_path / f"wso_{tc}_{bc}.grib2"
+                    dl_jobs.append((f"/p/W_SO/lvt1/106/lv1/{lv_m}/r/{rtok}/s/{st}", p))
+                    single_jobs.append((f"wso_{tc}_{bc}", p, "w_so", (tc, bc, thick)))
+
+                # Parallel HTTP downloads (12 workers) with per-file mirror fallback
+                with ThreadPoolExecutor(max_workers=12) as dl_pool:
+                    futs = [dl_pool.submit(_http_get, rel, dest, base) for rel, dest in dl_jobs]
+                    for fut in as_completed(futs):
+                        fut.result()
+
+                # 2) Concatenate 17 pressure levels per variable -> 5 CDO jobs instead of 85
+                cdo_jobs: list[tuple[int, Path, str, object, Path]] = []
+                job_idx = 0
+                for pv in PVARS:
+                    cat_f = td_path / f"cat_{pv}.grib2"
+                    with cat_f.open("wb") as fout:
+                        for lev_f in pl_groups[pv]:
+                            fout.write(lev_f.read_bytes())
+                            lev_f.unlink(missing_ok=True)
+                    out_f = td_path / f"out_{job_idx:03d}_{pv}.grib2"
+                    cdo_jobs.append((job_idx, cat_f, "fi" if pv == "FI" else "std", None, out_f))
+                    job_idx += 1
+
+                for tag, raw_f, kind, meta in single_jobs:
+                    out_f = td_path / f"out_{job_idx:03d}_{tag}.grib2"
+                    cdo_jobs.append((job_idx, raw_f, kind, meta, out_f))
+                    job_idx += 1
+
+                # Parallel CDO remap (4 workers = 4 vCPUs, 20 CDO calls per step)
+                done_files: list[Path] = []
+                with ThreadPoolExecutor(max_workers=4) as cdo_pool:
+                    futs = [
+                        cdo_pool.submit(_cdo_and_pack, raw_f, kind, meta, target_txt, grid_nc, weights_nc, out_f)
+                        for _, raw_f, kind, meta, out_f in cdo_jobs
+                    ]
+                    for fut in as_completed(futs):
+                        done_files.append(fut.result())
+
+                # Stamp forecastTime on pre-regridded invariants for this step
+                for k, base_inv in enumerate(inv_base_files):
+                    inv_step_f = td_path / f"out_99{k}_inv.grib2"
+                    subprocess.run(
+                        ["grib_set", "-r", "-s", f"stepUnits=1,forecastTime={fhr}", str(base_inv), str(inv_step_f)],
+                        check=True,
+                    )
+                    done_files.append(inv_step_f)
+
+                done_files.sort()
+                with step_file.open("wb") as fout:
+                    for df in done_files:
+                        fout.write(df.read_bytes())
+
+            print(f"[ICON] f{fhr:03d}: {len(dl_jobs) + len(inv_base_files)} fields -> {step_file.stat().st_size/1e6:.1f} MB in {time.time()-t0_step:.1f}s", file=sys.stderr)
+    finally:
+        shutil.rmtree(inv_dir, ignore_errors=True)
 
     print(init_str)
 
