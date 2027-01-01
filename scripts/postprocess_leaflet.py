@@ -366,6 +366,8 @@ def _compute_pro_suite(ds, t2, td2, olr, z0, city_ij=None, extract_soundings=Fal
             v_raw = np.asarray(ds.variables["V"][0], dtype=np.float32)
             u3d = 0.5 * (u_raw[:, :, :-1] + u_raw[:, :, 1:])
             v3d = 0.5 * (v_raw[:, :-1, :] + v_raw[:, 1:, :])
+            w_raw = np.asarray(ds.variables["W"][0], dtype=np.float32)
+            w_sm = _boxcar_smooth_3d(0.5 * (w_raw[:-1] + w_raw[1:]), k=11)
             levels = (1000, 950, 925, 850, 750, 700, 600, 500, 400, 300, 250, 200, 150, 100)
             for cname, (ci, cj) in city_ij.items():
                 p_col = pres[:, ci, cj] / 100.0
@@ -376,6 +378,8 @@ def _compute_pro_suite(ds, t2, td2, olr, z0, city_ij=None, extract_soundings=Fal
                 td_col = np.minimum((243.5 * ln_e) / np.maximum(17.67 - ln_e, 0.1), t_col)
                 u_col = u3d[:, ci, cj] * 1.94384
                 v_col = v3d[:, ci, cj] * 1.94384
+                tv_col = (t_col + 273.15) * (1.0 + 0.608 * q_col)
+                om_col = -10.0 * (pres[:, ci, cj] / (287.04 * np.maximum(tv_col, 150.0))) * 9.80665 * w_sm[:, ci, cj]
                 p_sfc = float(p_col[0])
                 prof = []
                 for pl in levels:
@@ -388,6 +392,7 @@ def _compute_pro_suite(ds, t2, td2, olr, z0, city_ij=None, extract_soundings=Fal
                         round(float(td_col[kk]), 1),
                         int(round(float(u_col[kk]))),
                         int(round(float(v_col[kk]))),
+                        round(float(om_col[kk]), 1),
                     ])
                 snd_out[cname] = prof
         return ir_sim, lr75, dcape, lcl, frzlvl, uh25, wdn, snd_out
@@ -425,6 +430,18 @@ _HOVER_SPECS = {
     "frzlvl":   (2500.0, 5500.0, "m", 0),
 }
 
+
+def _boxcar_smooth_3d(arr, k=11):
+    """Pure-NumPy 2D boxcar mean (k x k) over (nz, ny, nx) with edge padding."""
+    r = k // 2
+    p = np.pad(arr.astype(np.float32, copy=False), ((0, 0), (r, r), (r, r)), mode="edge")
+    cs = np.cumsum(p, axis=1, dtype=np.float64)
+    cs = np.concatenate([np.zeros((cs.shape[0], 1, cs.shape[2]), dtype=np.float64), cs], axis=1)
+    sy = cs[:, k:, :] - cs[:, :-k, :]
+    cs2 = np.cumsum(sy, axis=2, dtype=np.float64)
+    cs2 = np.concatenate([np.zeros((cs2.shape[0], cs2.shape[1], 1), dtype=np.float64), cs2], axis=2)
+    return ((cs2[:, :, k:] - cs2[:, :, :-k]) / float(k * k)).astype(np.float32)
+
 _CUBE_PLEVS = np.array([1000, 950, 925, 900, 850, 800, 700, 600, 500, 400, 300, 250, 200, 150, 100], dtype=np.float32)
 
 def _extract_sounding_cube_frame(ds, stride=4):
@@ -441,16 +458,20 @@ def _extract_sounding_cube_frame(ds, stride=4):
     v_raw = np.asarray(ds.variables["V"][0], dtype=np.float32)
     u = (0.5 * (u_raw[:, :, :-1] + u_raw[:, :, 1:]))[:, ::stride, ::stride]
     v = (0.5 * (v_raw[:, :-1, :] + v_raw[:, 1:, :]))[:, ::stride, ::stride]
+    w_raw = np.asarray(ds.variables["W"][0], dtype=np.float32)
+    w_sm = _boxcar_smooth_3d(0.5 * (w_raw[:-1] + w_raw[1:]), k=11)[:, ::stride, ::stride]
+    tvk = tk * (1.0 + 0.608 * qv)
+    omega = -10.0 * ((pres * 100.0) / (287.04 * np.maximum(tvk, 150.0))) * 9.80665 * w_sm
 
     nz, ny_s, nx_s = pres.shape
     nl = len(_CUBE_PLEVS)
-    out = np.full((4, nl, ny_s, nx_s), -32768, dtype=np.int16)
+    out = np.full((5, nl, ny_s, nx_s), -32768, dtype=np.int16)
     p_sfc = pres[0]
     for li, p_tgt in enumerate(_CUBE_PLEVS):
         k = np.argmin(np.abs(pres - p_tgt), axis=0)[None, :, :]
         p_near = np.take_along_axis(pres, k, axis=0)[0]
         valid = (p_tgt <= p_sfc + 15.0) & (np.abs(p_near - p_tgt) <= 85.0)
-        for vi, arr in enumerate((tc, tdc, u, v)):
+        for vi, arr in enumerate((tc, tdc, u, v, omega)):
             val = np.take_along_axis(arr, k, axis=0)[0]
             q = np.clip(np.rint(val * 10.0), -32000, 32000).astype(np.int16)
             out[vi, li] = np.where(valid, q, np.int16(-32768))
@@ -933,6 +954,7 @@ def main() -> None:
             fhrs=np.array(snd_cube_fhrs, dtype=np.float32),
             utcs=np.array(snd_cube_utcs),
             T=_sc[:, 0], Td=_sc[:, 1], U=_sc[:, 2], V=_sc[:, 3],
+                Omega=_sc[:, 4],
         )
     summary = {
         "init_date": args.init_date,
