@@ -1,8 +1,8 @@
 name: 09 - Run WRF 3km Forecast - ECMWF IFS 0.1° MYNN (Alagoas)
 
 on:
-  schedule:
-    - cron: "30 7 * * *"
+  # schedule: (desativado — disparado via Hostinger trigger_wrf_actions.sh as 06:50 BRT)
+  # - cron: "30 7 * * *"
   workflow_dispatch:
     inputs:
       init_date:
