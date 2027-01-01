@@ -20,16 +20,18 @@ KEEP_PATTERNS = [
 ]
 
 
-def resolve_latest_00z(session: requests.Session) -> str:
+def resolve_latest_cycle(session: requests.Session, run_hours: int) -> str:
     now = datetime.now(timezone.utc)
-    for delta_days in (0, 1, 2):
-        dt = (now - timedelta(days=delta_days)).replace(hour=0, minute=0, second=0, microsecond=0)
-        ymd = dt.strftime("%Y%m%d")
-        idx_url = f"{BUCKET}/gfs.{ymd}/00/atmos/gfs.t00z.pgrb2.0p25.f030.idx"
+    base_h = (now.hour // 12) * 12
+    cand = now.replace(hour=base_h, minute=0, second=0, microsecond=0)
+    for _ in range(6):
+        ymd, hh = cand.strftime("%Y%m%d"), cand.strftime("%H")
+        idx_url = f"{BUCKET}/gfs.{ymd}/{hh}/atmos/gfs.t{hh}z.pgrb2.0p25.f{run_hours:03d}.idx"
         r = session.head(idx_url, timeout=15)
         if r.status_code == 200:
-            return f"{ymd}_00"
-    raise RuntimeError("Could not locate an available 00Z GFS run on AWS S3.")
+            return f"{ymd}_{hh}"
+        cand -= timedelta(hours=12)
+    raise RuntimeError(f"Could not locate an available 00Z/12Z GFS run (f{run_hours:03d}) on AWS S3.")
 
 
 def match_line(line: str) -> bool:
@@ -72,7 +74,7 @@ def main() -> None:
     args = ap.parse_args()
 
     session = requests.Session()
-    init_date = resolve_latest_00z(session) if args.init_date == "latest" else args.init_date
+    init_date = resolve_latest_cycle(session, args.run_hours) if args.init_date == "latest" else args.init_date
     ymd, hh = init_date.split("_")
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
