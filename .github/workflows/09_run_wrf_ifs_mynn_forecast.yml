@@ -150,6 +150,7 @@ jobs:
               export LD_LIBRARY_PATH="$LIBS:${LD_LIBRARY_PATH:-}"
               ulimit -s unlimited
               cd /work
+              export OMP_NUM_THREADS=1 I_MPI_PIN=1
               mpirun -n 4 -ppn 4 /home/wrfuser/WRF/main/wrf.exe || { tail -n 60 rsl.error.0000; exit 1; }
               tail -n 20 rsl.error.0000
             '
