@@ -280,7 +280,10 @@ def _sat_q(tk_arr, p_pa):
 
 def _compute_pro_suite(ds, t2, td2, olr, z0, city_ij=None, extract_soundings=False):
     """WRF Pro: IR simulado, Lapse 700-500, DCAPE, LCL, Freezing 0C, UH 2-5km, Downdraft + Skew-T."""
-    ir_sim = np.power(np.maximum(olr, 40.0) / 5.670374e-8, 0.25) - 273.15
+    # Conversao padrao NOAA/WRF (Ohring et al. 1984) de OLR p/ Tb janela 10.3 um (GOES-19 Band 13)
+    _tf_k = np.power(np.maximum(olr, 40.0) / 5.670374e-8, 0.25)
+    _tb_k = (1.228 - np.sqrt(np.maximum(0.0, 1.228**2 - 4.0 * 1.106e-3 * _tf_k))) / (2.0 * 1.106e-3)
+    ir_sim = (_tb_k - 273.15).astype(np.float32)
     lcl = np.clip(125.0 * np.maximum(0.0, t2 - td2), 50.0, 4500.0)
     uh_raw = _get_var(ds, ["UP_HELI_MAX", "UP_HELI_MAX03"], z0)
     uh25 = np.abs(uh_raw)
@@ -311,14 +314,17 @@ def _compute_pro_suite(ds, t2, td2, olr, z0, city_ij=None, extract_soundings=Fal
                 cf = np.asarray(ds.variables["CLDFRA"][0], dtype=np.float32)
                 cld_mask = cld_mask | (cf > 0.25)
                 cwp = np.maximum(cwp, np.max(cf, axis=0) * 28.0)
-            has_cld = np.any(cld_mask, axis=0) & (cwp > 4.0)
+            has_cld = np.any(cld_mask, axis=0) & (cwp > 12.0)
             nz_c = tk.shape[0]
             k_top = (nz_c - 1) - np.argmax(cld_mask[::-1], axis=0)
             t_top_c = np.take_along_axis(tk, k_top[None, :, :], axis=0)[0] - 273.15
-            eps = 1.0 - np.exp(-np.maximum(cwp, 0.0) / 35.0)
+            eps = 1.0 - np.exp(-np.maximum(cwp, 0.0) / 65.0)
             tb_clear = np.float32(26.0)
             tb_cld = np.where(has_cld, tb_clear * (1.0 - eps) + np.clip(t_top_c, -85.0, 22.0) * eps, tb_clear)
-            ir_sim = np.where(has_cld | (ir_sim < -20.0), np.minimum(ir_sim, tb_cld), tb_clear).astype(np.float32)
+            ir_sim = np.where(has_cld, np.minimum(ir_sim, tb_cld), tb_clear).astype(np.float32)
+            if ir_sim.shape[0] > 10 and ir_sim.shape[1] > 10:
+                ir_sim[:4, :] = tb_clear; ir_sim[-4:, :] = tb_clear
+                ir_sim[:, :4] = tb_clear; ir_sim[:, -4:] = tb_clear
 
         k700 = np.argmin(np.abs(pres - 70000.0), axis=0)[None, :, :]
         k500 = np.argmin(np.abs(pres - 50000.0), axis=0)[None, :, :]
@@ -673,19 +679,19 @@ def main() -> None:
     ], 10.0, 26.0)
 
     ir_cmap, ir_norm = _make_rgba_cmap([
-        (-84.0, (0.95, 0.95, 0.98, 1.00)),
-        (-76.0, (0.12, 0.04, 0.18, 0.98)),
-        (-68.0, (0.78, 0.08, 0.18, 0.96)),
+        (-84.0, (0.96, 0.96, 0.98, 1.00)),
+        (-76.0, (0.18, 0.05, 0.24, 0.98)),
+        (-68.0, (0.82, 0.10, 0.18, 0.96)),
         (-58.0, (0.98, 0.45, 0.08, 0.92)),
-        (-48.0, (0.98, 0.88, 0.16, 0.88)),
-        (-38.0, (0.14, 0.82, 0.42, 0.82)),
-        (-28.0, (0.10, 0.62, 0.94, 0.78)),
-        (-20.0, (0.92, 0.95, 0.99, 0.72)),
-        (-5.0,  (0.84, 0.88, 0.93, 0.58)),
-        (10.0,  (0.74, 0.79, 0.85, 0.42)),
-        (19.0,  (0.66, 0.72, 0.78, 0.22)),
-        (24.0,  (0.66, 0.72, 0.78, 0.00)),
-    ], -84.0, 24.0)
+        (-48.0, (0.98, 0.86, 0.16, 0.88)),
+        (-40.0, (0.16, 0.78, 0.48, 0.84)),
+        (-35.0, (0.16, 0.56, 0.92, 0.80)),
+        (-30.0, (0.88, 0.91, 0.95, 0.70)),
+        (-15.0, (0.76, 0.80, 0.86, 0.52)),
+        (0.0,   (0.64, 0.69, 0.75, 0.32)),
+        (10.0,  (0.55, 0.60, 0.66, 0.10)),
+        (16.0,  (0.55, 0.60, 0.66, 0.00)),
+    ], -84.0, 16.0)
 
     lr75_cmap, lr75_norm = _make_rgba_cmap([
         (5.4, (0.99, 0.94, 0.54, 0.00)),
@@ -841,7 +847,7 @@ def main() -> None:
         _save_png(gust,      out_dir / f"gust_{tag}.png",     gust_cmap,   gust_norm,   22.0)
         _save_png(rain_disp, out_dir / f"rain_acc_{tag}.png", rain_cmap,   rain_norm,   0.5)
         _save_png(rain_1h,   out_dir / f"rain_1h_{tag}.png",  rain1h_cmap, rain1h_norm, 0.5,  dpi=140)
-        _save_png(ir_sim,    out_dir / f"ir_sim_{tag}.png",   ir_cmap,     ir_norm,     None, dpi=140, vmax_mask=24.0)
+        _save_png(ir_sim,    out_dir / f"ir_sim_{tag}.png",   ir_cmap,     ir_norm,     None, dpi=140, vmax_mask=16.0)
         _save_png(uh25,      out_dir / f"uh25_{tag}.png",     uh_cmap,     uh_norm,     15.0, dpi=140)
         if (idx % env_stride == 0) or (idx == n_frames - 1):
             _save_png(wdn,      out_dir / f"wdn_{tag}.png",      wdn_cmap,   wdn_norm,   3.0,   dpi=130)
