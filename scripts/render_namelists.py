@@ -28,7 +28,7 @@ def main() -> None:
             " shcu_physics                        = 0,   0,\n"
             " ishallow                            = 0,\n"
             " bl_mynn_edmf                        = 1,   1,\n"
-            " bl_mynn_mixlength                   = 2,   2,\n"
+            " bl_mynn_mixlength                   = 2,\n"
             " bl_mynn_edmf_mom                    = 1,   1,\n"
             " bl_mynn_cloudmix                    = 1,   1,\n"
             " bl_mynn_tkeadvect                   = .false., .false.,\n"
