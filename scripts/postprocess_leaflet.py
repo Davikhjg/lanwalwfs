@@ -170,7 +170,9 @@ def _lift_parcel_cape_cin(pres, tk, qv, dz, p0, t0_k, q0, k_start=None):
         tv_p = tp * (1.0 + 0.61 * qp)
         tv_e = tk[k] * (1.0 + 0.61 * qv[k])
         buoy = g * (tv_p - tv_e) / np.maximum(tv_e, 150.0)
-        area = 0.5 * (buoy_prev + buoy) * dz[k]
+        first_act = (k == (k_start + 1)) if k_start is not None else (k == 1)
+        bp_eff = np.where(first_act, buoy, buoy_prev)
+        area = 0.5 * (bp_eff + buoy) * dz[k]
         buoy_prev = np.where(active, buoy, buoy_prev)
 
         pos = active & (area > 0.0) & (pk <= p_lcl + 1500.0)
@@ -215,8 +217,7 @@ def _compute_cape_cin_suite(ds, z0):
     # 3) Most-Unstable (MU, maior theta_e nos primeiros 300 hPa) -> MUCAPE
     mu_mask = pres >= (pres[0:1] - 30000.0)
     mu_mask[0] = True
-    Lv_cp = 2501.0
-    th_e = theta * np.exp(Lv_cp * qv / np.maximum(tk, 200.0))
+    th_e = _bolton_theta_e(tk, pres, qv)
     th_e_masked = np.where(mu_mask, th_e, -1e9)
     k_mu = np.argmax(th_e_masked, axis=0).astype(np.int32)
     p_mu = np.take_along_axis(pres, k_mu[None, ...], axis=0)[0]
@@ -312,7 +313,10 @@ def _compute_pro_suite(ds, t2, td2, olr, z0, city_ij=None, extract_soundings=Fal
     _tf_k = np.power(np.maximum(olr, 40.0) / 5.670374e-8, 0.25)
     _tb_k = (1.228 - np.sqrt(np.maximum(0.0, 1.228**2 - 4.0 * 1.106e-3 * _tf_k))) / (2.0 * 1.106e-3)
     ir_sim = (_tb_k - 273.15).astype(np.float32)
-    lcl = np.clip(125.0 * np.maximum(0.0, t2 - td2), 50.0, 4500.0)
+    _tk2 = np.maximum(t2 + 273.15, 220.0)
+    _td2_k = np.minimum(_tk2, np.maximum(td2 + 273.15, 180.0))
+    _t_lcl = 56.0 + 1.0 / (1.0 / np.maximum(_td2_k - 56.0, 1.0) + np.log(_tk2 / _td2_k) / 800.0)
+    lcl = np.clip(1004.0 * (_tk2 - _t_lcl) / 9.81, 50.0, 4500.0).astype(np.float32)
     uh_raw = _get_var(ds, ["UP_HELI_MAX", "UP_HELI_MAX03"], z0)
     # Hemisferio Sul: supercelulas ciclonicas tem UH negativo
     uh25 = np.maximum(0.0, -uh_raw)
@@ -363,9 +367,8 @@ def _compute_pro_suite(ds, t2, td2, olr, z0, city_ij=None, extract_soundings=Fal
         z500 = np.take_along_axis(z_agl, k500, axis=0)[0]
         lr75 = np.clip((t700 - t500) / np.maximum((z500 - z700) / 1000.0, 0.5), 0.0, 12.0)
 
-        p_fac = np.power(100000.0 / np.maximum(pres, 1000.0), 0.2854)
-        theta_e = (tk + 2500.0 * qv) * p_fac
-        mid_m = (pres >= 45000.0) & (pres <= 72000.0)
+        theta_e = _bolton_theta_e(tk, pres, qv)
+        mid_m = (pres >= 50000.0) & (pres <= 70000.0)
         te_mid = np.where(mid_m, theta_e, 1e9)
         k_min = np.argmin(te_mid, axis=0)
         te_min = np.take_along_axis(theta_e, k_min[None, :, :], axis=0)[0]
@@ -373,13 +376,12 @@ def _compute_pro_suite(ds, t2, td2, olr, z0, city_ij=None, extract_soundings=Fal
         dz = np.maximum(1.0, np.diff(z_agl, axis=0, prepend=0.0))
         tp = tk.copy()
         te_target = te_min[None, :, :]
-        for _ in range(4):
+        for _ in range(6):
             qs = _sat_q(tp, pres)
-            f_val = (tp + 2500.0 * qs) * p_fac - te_target
-            tc_c = np.clip(tp - 273.15, -60.0, 50.0)
-            dqs = qs * 4302.6 / np.power(tc_c + 243.5, 2)
-            df = (1.0 + 2500.0 * dqs) * p_fac
-            tp = np.clip(tp - f_val / np.maximum(df, 0.5), 220.0, 330.0)
+            f0 = _bolton_theta_e(tp, pres, qs) - te_target
+            qs1 = _sat_q(tp + 0.2, pres)
+            df = (_bolton_theta_e(tp + 0.2, pres, qs1) - _bolton_theta_e(tp, pres, qs)) / 0.2
+            tp = np.clip(tp - f0 / np.maximum(df, 0.2), 220.0, 330.0)
         below = (z_agl <= z_min[None, :, :]) & (z_agl <= 5500.0)
         tv_e = tk * (1.0 + 0.61 * qv)
         tv_p = tp * (1.0 + 0.61 * _sat_q(tp, pres))
@@ -419,10 +421,11 @@ def _compute_pro_suite(ds, t2, td2, olr, z0, city_ij=None, extract_soundings=Fal
                 om_col = -10.0 * (pres[:, ci, cj] / (287.04 * np.maximum(tv_col, 150.0))) * 9.80665 * w_sm[:, ci, cj]
                 p_sfc = float(p_col[0])
                 prof = []
-                for pl in levels:
-                    if pl > p_sfc + 15.0:
+                used_k = set()
+                for kk in [0] + [int(np.argmin(np.abs(p_col - pl))) for pl in levels if pl <= p_sfc - 10.0]:
+                    if kk in used_k:
                         continue
-                    kk = int(np.argmin(np.abs(p_col - pl)))
+                    used_k.add(kk)
                     prof.append([
                         int(round(float(p_col[kk]))),
                         round(float(t_col[kk]), 1),
@@ -431,6 +434,7 @@ def _compute_pro_suite(ds, t2, td2, olr, z0, city_ij=None, extract_soundings=Fal
                         int(round(float(v_col[kk]))),
                         round(float(om_col[kk]), 1),
                     ])
+                prof.sort(key=lambda r: -r[0])
                 snd_out[cname] = prof
         return ir_sim, lr75, dcape, lcl, frzlvl, uh25, wdn, snd_out
     except Exception:
