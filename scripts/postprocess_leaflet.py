@@ -804,10 +804,9 @@ def main() -> None:
     regions_out = {r: [] for r in REGIONS}
     n_frames = len(files)
     env_stride = 1
-    while (8 * n_frames + 19 * ((n_frames + env_stride - 1) // env_stride)) > 940:
+    while env_stride < 6 and (8 * n_frames + 19 * ((n_frames + env_stride - 1) // env_stride)) > 940:
         env_stride += 1
     prev_rain = None
-    rain_hist = []
     rain_hist = []
     rain_f3 = None
     rain_f6 = None
