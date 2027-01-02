@@ -99,6 +99,16 @@ def _compute_lpi_yair2010(ds, z0):
     return np.where(den > 0.0, num / np.maximum(den, 1.0), 0.0).astype(np.float32)
 
 
+def _bolton_theta_e(tk, pres, qv):
+    """Temperatura potencial equivalente (K) via Bolton (1980) Eq. 43."""
+    p_hpa = np.maximum(pres / 100.0, 10.0)
+    qv_c = np.maximum(qv, 1e-6)
+    e_hpa = np.maximum(1e-3, (qv_c * p_hpa) / (0.622 + qv_c))
+    t_lcl = 2840.0 / np.maximum(3.5 * np.log(np.maximum(tk, 150.0)) - np.log(e_hpa) - 4.805, 1.0) + 55.0
+    th_dl = tk * np.power(1000.0 / p_hpa, 0.2854 * (1.0 - 0.28 * qv_c))
+    return (th_dl * np.exp((3.376 / np.maximum(t_lcl, 150.0) - 0.00254) * (qv_c * 1000.0) * (1.0 + 0.81 * qv_c))).astype(np.float32)
+
+
 def _lift_parcel_cape_cin(pres, tk, qv, dz, p0, t0_k, q0, k_start=None):
     """Levanta uma parcela (p0, t0_k, q0) com RK2 + corte exato no LCL e retorna (CAPE, |CIN|) em J/kg."""
     z0 = np.zeros_like(p0, dtype=np.float32)
@@ -122,6 +132,7 @@ def _lift_parcel_cape_cin(pres, tk, qv, dz, p0, t0_k, q0, k_start=None):
     cape = np.zeros_like(z0, dtype=np.float32)
     cin_running = np.zeros_like(z0, dtype=np.float32)
     cin_lfc = np.zeros_like(z0, dtype=np.float32)
+    lfc_found = np.zeros(z0.shape, dtype=bool)
     tv_p_prev = tp * (1.0 + 0.61 * qp)
     tv_e_prev = tk[0] * (1.0 + 0.61 * qv[0])
     buoy_prev = g * (tv_p_prev - tv_e_prev) / np.maximum(tv_e_prev, 150.0)
@@ -165,8 +176,10 @@ def _lift_parcel_cape_cin(pres, tk, qv, dz, p0, t0_k, q0, k_start=None):
         pos = active & (area > 0.0) & (pk <= p_lcl + 1500.0)
         neg = active & (area < 0.0)
         cape += np.where(pos, area, 0.0)
-        cin_running += np.where(neg, -area, 0.0)
-        cin_lfc = np.where(pos & (cape <= 250.0), cin_running, cin_lfc)
+        cin_running += np.where(neg & (~lfc_found), -area, 0.0)
+        first_lfc = pos & (~lfc_found)
+        cin_lfc = np.where(first_lfc, cin_running, cin_lfc)
+        lfc_found = lfc_found | first_lfc
 
     cape = np.clip(cape, 0.0, 6000.0).astype(np.float32)
     cin = np.where(cape >= 25.0, np.clip(cin_lfc, 0.0, 500.0), 0.0).astype(np.float32)
@@ -273,7 +286,7 @@ def _compute_env_suite(ds, u10, v10, z0):
 
         th = np.asarray(ds.variables["T"][0], dtype=np.float32) + 300.0
         tk = th * (pres / 100000.0) ** 0.2854
-        theta_e = (tk + 2500.0 * qv) * (100000.0 / np.maximum(pres, 1000.0)) ** 0.2854
+        theta_e = _bolton_theta_e(tk, pres, qv)
         mid_mask = (z_agl >= 1000.0) & (z_agl <= 5500.0)
         te_mid = np.where(mid_mask, theta_e, np.nan)
         te_min = np.nanmin(te_mid, axis=0)
@@ -301,7 +314,8 @@ def _compute_pro_suite(ds, t2, td2, olr, z0, city_ij=None, extract_soundings=Fal
     ir_sim = (_tb_k - 273.15).astype(np.float32)
     lcl = np.clip(125.0 * np.maximum(0.0, t2 - td2), 50.0, 4500.0)
     uh_raw = _get_var(ds, ["UP_HELI_MAX", "UP_HELI_MAX03"], z0)
-    uh25 = np.abs(uh_raw)
+    # Hemisferio Sul: supercelulas ciclonicas tem UH negativo
+    uh25 = np.maximum(0.0, -uh_raw)
     wdn_raw = _get_var(ds, ["W_DN_MAX"], z0)
     wdn = np.abs(np.minimum(0.0, wdn_raw))
     snd_out = {}
@@ -367,7 +381,9 @@ def _compute_pro_suite(ds, t2, td2, olr, z0, city_ij=None, extract_soundings=Fal
             df = (1.0 + 2500.0 * dqs) * p_fac
             tp = np.clip(tp - f_val / np.maximum(df, 0.5), 220.0, 330.0)
         below = (z_agl <= z_min[None, :, :]) & (z_agl <= 5500.0)
-        buoy = np.where(below, np.maximum(0.0, (tk - tp) / np.maximum(tk, 200.0)), 0.0)
+        tv_e = tk * (1.0 + 0.61 * qv)
+        tv_p = tp * (1.0 + 0.61 * _sat_q(tp, pres))
+        buoy = np.where(below, np.maximum(0.0, (tv_e - tv_p) / np.maximum(tv_e, 200.0)), 0.0)
         dcape = np.clip(np.sum(9.81 * buoy * dz, axis=0), 0.0, 3000.0)
 
         tc3 = tk - 273.15
@@ -380,7 +396,7 @@ def _compute_pro_suite(ds, t2, td2, olr, z0, city_ij=None, extract_soundings=Fal
         z_hi = np.take_along_axis(z_agl, k0[None, :, :], axis=0)[0]
         z_lo = np.take_along_axis(z_agl, k_lo[None, :, :], axis=0)[0]
         frac = np.where((t_lo - t_hi) > 0.01, t_lo / np.maximum(t_lo - t_hi, 0.01), 0.0)
-        frzlvl = np.clip(np.where(has0, z_lo + np.clip(frac, 0.0, 1.0) * (z_hi - z_lo), 4800.0), 500.0, 6500.0)
+        frzlvl = np.clip(np.where(has0, z_stag[0] + z_lo + np.clip(frac, 0.0, 1.0) * (z_hi - z_lo), 4800.0), 500.0, 6500.0)
 
         if extract_soundings and city_ij:
             u_raw = np.asarray(ds.variables["U"][0], dtype=np.float32)
@@ -423,7 +439,7 @@ def _compute_pro_suite(ds, t2, td2, olr, z0, city_ij=None, extract_soundings=Fal
 
 _HOVER_SPECS = {
     "refd_max": (0.0, 75.0, "dBZ", 1),
-    "lpi":      (0.0, 12.0, "J/kg", 2),
+    "lpi":      (0.0, 220.0, "J/kg", 1),
     "wup":      (0.0, 40.0, "m/s", 1),
     "gust":     (0.0, 120.0, "km/h", 0),
     "rain_acc": (0.0, 150.0, "mm", 1),
@@ -433,22 +449,22 @@ _HOVER_SPECS = {
     "wdn":      (0.0, 25.0, "m/s", 1),
     "cape":     (0.0, 4500.0, "J/kg", 0),
     "mucape":   (0.0, 5000.0, "J/kg", 0),
-    "mlcin":    (0.0, 300.0, "J/kg", 0),
-    "sbcin":    (0.0, 300.0, "J/kg", 0),
+    "mlcin":    (0.0, 500.0, "J/kg", 0),
+    "sbcin":    (0.0, 500.0, "J/kg", 0),
     "t2":       (10.0, 45.0, "°C", 1),
     "td2":      (5.0, 30.0, "°C", 1),
     "conv":     (0.0, 25.0, "10⁻⁴/s", 1),
     "graup":    (0.0, 20.0, "kg/m²", 2),
-    "shear_03": (0.0, 60.0, "kt", 0),
-    "shear_06": (0.0, 70.0, "kt", 0),
+    "shear_03": (0.0, 120.0, "km/h", 0),
+    "shear_06": (0.0, 120.0, "km/h", 0),
     "pwat":     (10.0, 75.0, "mm", 1),
     "dthetae":  (0.0, 40.0, "K", 1),
     "t500":     (-18.0, 0.0, "°C", 1),
     "t850":     (5.0, 28.0, "°C", 1),
     "lr75":     (4.0, 10.0, "°C/km", 2),
     "dcape":    (0.0, 2000.0, "J/kg", 0),
-    "lcl":      (0.0, 3500.0, "m", 0),
-    "frzlvl":   (2500.0, 5500.0, "m", 0),
+    "lcl":      (0.0, 3500.0, "m AGL", 0),
+    "frzlvl":   (2500.0, 5500.0, "m MSL", 0),
 }
 
 
@@ -788,6 +804,7 @@ def main() -> None:
         env_stride += 1
     prev_rain = None
     rain_hist = []
+    rain_hist = []
     rain_f3 = None
     rain_f6 = None
     spinup = 6.0 if args.run_hours >= 12 else 0.0
@@ -827,7 +844,21 @@ def main() -> None:
             td2 = _compute_td2(ds, t2, z0)
             conv = _compute_conv10(u10, v10)
             graup = _compute_graupel_path(ds, z0)
-            rain_1h = rain_step
+            rain_hist.append((float(fhr), rain_tot.copy()))
+            if len(rain_hist) > 4:
+                rain_hist = rain_hist[-4:]
+            _r_1h_ago = None
+            for _fh_prev, _rt_prev in reversed(rain_hist[:-1]):
+                if float(fhr) - _fh_prev >= 0.95:
+                    _r_1h_ago = _rt_prev
+                    break
+            if _r_1h_ago is not None:
+                rain_1h = np.maximum(0.0, rain_tot - _r_1h_ago)
+            elif len(rain_hist) >= 2:
+                _dt_h = max(float(fhr) - rain_hist[-2][0], 0.25)
+                rain_1h = np.maximum(0.0, rain_step / _dt_h)
+            else:
+                rain_1h = np.zeros_like(rain_tot)
             shear_03, shear_06, pwat, dthetae, t500, t850 = _compute_env_suite(ds, u10, v10, z0)
             _want_snd = (abs(fhr - round(fhr)) < 0.05)
             ir_sim, lr75, dcape, lcl, frzlvl, uh25, wdn, _frame_snd = _compute_pro_suite(

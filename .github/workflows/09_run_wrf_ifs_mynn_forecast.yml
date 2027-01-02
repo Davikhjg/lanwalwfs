@@ -35,6 +35,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.init_date || inputs.event_case || 'latest' }}
+  cancel-in-progress: false
+
 jobs:
   wrf-ifs-forecast:
     runs-on: ubuntu-24.04
@@ -178,7 +182,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if [ "${{ inputs.verify_glm }}" = "true" ]; then
-            TAG="hindcast-${{ steps.ifs.outputs.init_date }}-ifs-mp${{ inputs.mp_physics || '8' }}-pbl${{ inputs.pbl_physics || '5' }}"
+            TAG="hindcast-${{ steps.ifs.outputs.init_date }}-ifs-mynn-mp${{ inputs.mp_physics || '8' }}-pbl${{ inputs.pbl_physics || '5' }}"
             TITLE="Hindcast IFS ${{ steps.ifs.outputs.init_date }} (MP=${{ inputs.mp_physics || '8' }}, PBL=${{ inputs.pbl_physics || '5' }})"
             NOTES="WRF-ARW 3km driven by ECMWF IFS 0.1° (~9km) Open Data verified against real GOES-19 GLM flashes."
           else

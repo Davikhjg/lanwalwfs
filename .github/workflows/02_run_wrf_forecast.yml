@@ -28,6 +28,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.init_date || inputs.event_case || 'latest' }}
+  cancel-in-progress: false
+
 jobs:
   wrf-forecast:
     runs-on: ubuntu-24.04
