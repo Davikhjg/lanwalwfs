@@ -100,7 +100,7 @@ def _compute_lpi_yair2010(ds, z0):
 
 
 def _lift_parcel_cape_cin(pres, tk, qv, dz, p0, t0_k, q0, k_start=None):
-    """Levanta uma parcela (p0, t0_k, q0) e retorna (CAPE, |CIN|) em J/kg."""
+    """Levanta uma parcela (p0, t0_k, q0) com RK2 + corte exato no LCL e retorna (CAPE, |CIN|) em J/kg."""
     z0 = np.zeros_like(p0, dtype=np.float32)
     p0 = np.maximum(p0, 50000.0)
     t0_k = np.maximum(t0_k, 220.0)
@@ -111,29 +111,44 @@ def _lift_parcel_cape_cin(pres, tk, qv, dz, p0, t0_k, q0, k_start=None):
     t_lcl = 56.0 + 1.0 / (1.0 / np.maximum(td0_k - 56.0, 1.0) + np.log(t0_k / np.maximum(td0_k, 150.0)) / 800.0)
     p_lcl = p0 * np.power(np.clip(t_lcl / t0_k, 0.2, 1.0), 1.0 / 0.2854)
 
+    Rd, cp, Lv, g = 287.05, 1004.0, 2.501e6, 9.81
+
+    def _moist_dT_dp(T, P):
+        es = 611.2 * np.exp(17.67 * (T - 273.15) / np.maximum(T - 29.65, 10.0))
+        rs = 0.622 * es / np.maximum(P - es, 100.0)
+        return (Rd * T / (cp * P)) * (1.0 + (Lv * rs) / (Rd * T)) / (1.0 + (Lv * Lv * 0.622 * rs) / (cp * Rd * T * T))
+
     tp, qp = t0_k.copy(), q0.copy()
     cape = np.zeros_like(z0, dtype=np.float32)
     cin_running = np.zeros_like(z0, dtype=np.float32)
     cin_lfc = np.zeros_like(z0, dtype=np.float32)
-    Rd, cp, Lv, g = 287.05, 1004.0, 2.501e6, 9.81
+    tv_p_prev = tp * (1.0 + 0.61 * qp)
+    tv_e_prev = tk[0] * (1.0 + 0.61 * qv[0])
+    buoy_prev = g * (tv_p_prev - tv_e_prev) / np.maximum(tv_e_prev, 150.0)
 
     for k in range(1, pres.shape[0]):
         pk = np.maximum(pres[k], 5000.0)
         p_prev = np.maximum(pres[k - 1], 5000.0)
-        p_mid = 0.5 * (pk + p_prev)
-        dp = pk - p_prev
-
-        if k_start is not None:
-            active = k > k_start
-        else:
-            active = pk < p0
+        active = (k > k_start) if k_start is not None else (pk < p0)
 
         dry = pk >= p_lcl
         tp_dry = t0_k * np.power(np.clip(pk / p0, 0.05, 1.5), 0.2854)
-        es = 611.2 * np.exp(17.67 * (tp - 273.15) / np.maximum(tp - 29.65, 10.0))
-        rs = 0.622 * es / np.maximum(p_mid - es, 100.0)
-        dT_dp = (Rd * tp / (cp * p_mid)) * (1.0 + (Lv * rs) / (Rd * tp)) / (1.0 + (Lv * Lv * 0.622 * rs) / (cp * Rd * tp * tp))
-        tp_next = np.where(dry, tp_dry, tp + dT_dp * dp)
+
+        crossing = (p_prev > p_lcl) & (pk < p_lcl)
+        p_start = np.where(crossing, p_lcl, p_prev)
+        t_start = np.where(crossing, t_lcl, tp)
+        dp_m = pk - p_start
+
+        # RK2 (2 sub-passos) na adiabatica umida: elimina superestimacao de +1000-2000 J/kg do Euler
+        t_sub, p_sub = t_start, p_start
+        dh = 0.5 * dp_m
+        for _ in range(2):
+            k1 = _moist_dT_dp(t_sub, p_sub)
+            k2 = _moist_dT_dp(t_sub + 0.5 * k1 * dh, p_sub + 0.5 * dh)
+            t_sub = t_sub + k2 * dh
+            p_sub = p_sub + dh
+
+        tp_next = np.where(dry, tp_dry, t_sub)
         es_k = 611.2 * np.exp(17.67 * (tp_next - 273.15) / np.maximum(tp_next - 29.65, 10.0))
         rs_k = 0.622 * es_k / np.maximum(pk - es_k, 100.0)
         qp_next = np.where(dry, q0, np.minimum(qp, rs_k))
@@ -144,13 +159,13 @@ def _lift_parcel_cape_cin(pres, tk, qv, dz, p0, t0_k, q0, k_start=None):
         tv_p = tp * (1.0 + 0.61 * qp)
         tv_e = tk[k] * (1.0 + 0.61 * qv[k])
         buoy = g * (tv_p - tv_e) / np.maximum(tv_e, 150.0)
-        area = buoy * dz[k]
+        area = 0.5 * (buoy_prev + buoy) * dz[k]
+        buoy_prev = np.where(active, buoy, buoy_prev)
 
-        pos = active & (area > 0.0)
+        pos = active & (area > 0.0) & (pk <= p_lcl + 1500.0)
         neg = active & (area < 0.0)
         cape += np.where(pos, area, 0.0)
         cin_running += np.where(neg, -area, 0.0)
-        # Registra apenas a energia negativa acumulada antes de atingir flutuabilidade positiva (LFC)
         cin_lfc = np.where(pos & (cape <= 250.0), cin_running, cin_lfc)
 
     cape = np.clip(cape, 0.0, 6000.0).astype(np.float32)
