@@ -213,7 +213,29 @@ jobs:
               ulimit -s unlimited
               cd /work
               export OMP_NUM_THREADS=1 I_MPI_PIN=1
-              mpirun -n 4 -ppn 4 /home/wrfuser/WRF/main/wrf.exe || { tail -n 60 rsl.error.0000; exit 1; }
+              (
+                SPID=""
+                trap "kill \$SPID 2>/dev/null || true; exit 0" TERM INT
+                T0=$(date +%s)
+                while true; do
+                  sleep 60 </dev/null >/dev/null 2>&1 &
+                  SPID=$!
+                  wait "$SPID" 2>/dev/null || break
+                  if [ -f rsl.error.0000 ]; then
+                    ELAP=$(( ($(date +%s) - T0) / 60 ))
+                    LAST=$(tail -n 500 rsl.error.0000 2>/dev/null | grep "Timing for main:" | tail -n 1 || true)
+                    [ -n "$LAST" ] && echo "[WRF +${ELAP}m] $LAST"
+                  fi
+                done
+              ) &
+              MON_PID=$!
+              set +e
+              mpirun -n 4 -ppn 4 /home/wrfuser/WRF/main/wrf.exe
+              WRF_RC=$?
+              set -e
+              kill "$MON_PID" 2>/dev/null || true
+              wait "$MON_PID" 2>/dev/null || true
+              if [ "$WRF_RC" -ne 0 ]; then tail -n 60 rsl.error.0000; exit "$WRF_RC"; fi
               tail -n 20 rsl.error.0000
             '
           END_TS=$(date +%s)
