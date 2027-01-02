@@ -10,7 +10,7 @@ on:
       run_hours:
         description: "Horas de previsão (6 = teste de fumaça, 30 = operacional 00Z->06Z+1)"
         required: true
-        default: "6"
+        default: "48"
       mp_physics:
         description: "Microfísica (8=Thompson padrão AL, 6=WSM6)"
         required: true
